@@ -1,0 +1,11 @@
+node_modules
+dist
+dist-ssr
+*.local
+.DS_Store
+.idea
+.vscode/*
+!.vscode/extensions.json
+
+# project-local npm cache (workaround for a root-owned global npm cache)
+.npm-cache
