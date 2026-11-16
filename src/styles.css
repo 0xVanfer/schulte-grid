@@ -47,6 +47,13 @@ body {
   padding: 0;
 }
 
+html {
+  /* Reserve the page scrollbar's space permanently. A scrollbar that appears
+     and disappears would otherwise resize the layout, which can feed back
+     into the page height and start a resize loop. */
+  scrollbar-gutter: stable;
+}
+
 body {
   background: var(--bg);
   color: var(--text);
@@ -68,7 +75,7 @@ body {
 .app {
   max-width: 1400px;
   margin: 0 auto;
-  padding: 24px 20px 64px;
+  padding: 20px 20px 32px;
 }
 
 .app__header {
@@ -76,7 +83,7 @@ body {
   align-items: flex-start;
   justify-content: space-between;
   gap: var(--gap);
-  margin-bottom: 24px;
+  margin-bottom: 18px;
 }
 
 .app__title {
@@ -95,27 +102,100 @@ body {
   gap: 8px;
 }
 
-.locale-switcher select {
-  padding: 6px 8px;
+/* ------------------------------------------------------------------ */
+/* Language picker                                                      */
+/* ------------------------------------------------------------------ */
+
+.locale-switcher {
+  position: relative;
+}
+
+/* Collapsed, the picker is an icon only — the header has no room for a
+   second text control, and a globe needs no translation. */
+.locale-switcher__trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--surface);
   color: var(--text);
-  font: inherit;
-  font-size: 0.85rem;
+  cursor: pointer;
+  transition: border-color 0.12s, color 0.12s;
 }
 
-/* Visually hidden, still announced by screen readers. */
-.sr-only {
+.locale-switcher__trigger:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.locale-switcher__trigger:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.locale-switcher__icon {
+  display: block;
+}
+
+.locale-switcher__menu {
   position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  border: 0;
+  top: calc(100% + 6px);
+  inset-inline-end: 0;
+  z-index: 30;
+  min-width: 132px;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.locale-switcher__item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 8px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.locale-switcher__item:hover {
+  background: var(--surface-2);
+}
+
+.locale-switcher__item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.locale-switcher__item.is-active {
+  font-weight: 600;
+}
+
+/* A fixed-width gutter keeps the names aligned whether or not the check
+   mark is showing. */
+.locale-switcher__check {
+  width: 1em;
+  flex: none;
+  color: var(--accent);
+  font-size: 0.9em;
+}
+
+.locale-switcher__name {
+  flex: 1;
 }
 
 .layout {
@@ -123,6 +203,19 @@ body {
   grid-template-columns: minmax(0, 1fr) 320px;
   gap: var(--gap);
   align-items: start;
+}
+
+/**
+ * The setup screen splits into "the rules" on the left and "the result" on the
+ * right, so a parent reads their options and the outcome side by side instead
+ * of scrolling past one to reach the other.
+ *
+ * The split is the same in every mode: an even two columns. A parent who has
+ * learned where things live should not have to re-learn it when they switch
+ * between playing and printing.
+ */
+.layout--setup {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
 }
 
 .layout--play {
@@ -141,8 +234,94 @@ body {
   gap: var(--gap);
 }
 
+/**
+ * On a wide screen both columns are locked to the viewport height, so the
+ * page itself never scrolls: the rules scroll in their own column, and the
+ * print preview scrolls inside the result panel.
+ */
+@media (min-width: 1081px) {
+  .layout--setup .layout__main {
+    max-height: calc(100vh - 140px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+  }
+
+  .layout--setup .layout__side {
+    position: static;
+    height: calc(100vh - 140px);
+    gap: 12px;
+  }
+
+  .layout--setup .export {
+    flex: 1 1 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .layout--setup .history {
+    flex: 0 0 auto;
+  }
+
+  /**
+   * The challenge screen is a board and the list of boards, so they belong
+   * together: the board column is exactly as wide as the board, instead of
+   * floating in a wide column with empty margins on both sides.
+   */
+  /**
+   * The board column is sized from the board itself, plus room for the card
+   * chrome *and* a scrollbar. Without that extra room, a scrollbar appearing
+   * would narrow the column, the board would shrink, the content would get
+   * shorter, the scrollbar would disappear — and the board would grow back.
+   */
+  .layout--play {
+    grid-template-columns: minmax(0, calc(min(54vh, 560px) + 60px)) minmax(0, 300px);
+    justify-content: center;
+  }
+
+  /**
+   * The challenge fills the column and the board takes whatever space is left.
+   *
+   * The board's size is therefore decided by the *height* it is given, never by
+   * the width it happens to have — which is what stops a scrollbar from
+   * resizing it and setting off a feedback loop. And because the leftover
+   * space is exactly what the board gets, the whole challenge fits on one
+   * screen at any window size, with no magic constants to keep in sync.
+   */
+  .layout--play .layout__main {
+    height: calc(100vh - 140px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+  }
+
+  .layout--play .challenge {
+    height: 100%;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .layout--play .challenge__stage {
+    flex: 1 1 0;
+    min-height: 140px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .layout--play .board-svg {
+    height: 100%;
+    width: auto;
+    max-width: 100%;
+    max-height: 560px;
+  }
+}
+
 @media (max-width: 1080px) {
   .layout,
+  .layout--setup,
   .layout--play {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -153,75 +332,76 @@ body {
 }
 
 /* ------------------------------------------------------------------ */
-/* Sections & fields                                                   */
+/* Groups & rows                                                       */
 /* ------------------------------------------------------------------ */
 
-.section {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 20px;
-  margin-bottom: var(--gap);
-  box-shadow: var(--shadow);
+/**
+ * A group is a heading plus its controls. No card chrome and no duplicated
+ * hint line: the panel has to fit on one screen, so every vertical pixel is
+ * spent on something the parent reads.
+ */
+.group {
+  margin-bottom: 9px;
 }
 
-.section__head {
-  margin-bottom: 14px;
+.group:last-of-type {
+  margin-bottom: 0;
 }
 
-.section__title {
+.group__title {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin: 0;
-  font-size: 1rem;
+  gap: 6px;
+  margin: 0 0 5px;
+  font-size: 0.84rem;
+  font-weight: 700;
 }
 
-.section__step {
+.group__step {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  width: 18px;
+  height: 18px;
+  flex: none;
   border-radius: 999px;
   background: var(--accent);
   color: var(--accent-ink);
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 600;
 }
 
-.section__hint {
-  margin: 4px 0 0;
+.group__body {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
 }
 
-.field {
-  margin-top: 14px;
+/* The one-line explanation of the group or of the selected option. */
+.group__note {
+  margin: 0;
+  font-size: 0.8rem;
+  line-height: 1.35;
 }
 
-.field__label {
-  display: block;
-  font-weight: 600;
-  font-size: 0.88rem;
-  margin-bottom: 6px;
-}
-
-.field__hint {
-  margin: 6px 0 0;
-}
-
-.sub-block {
-  margin-top: 18px;
-  padding-top: 16px;
-  border-top: 1px solid var(--border);
-}
-
-.sub-block__row {
+/* A labelled control row: label on the left, control filling the rest. */
+.choice-row {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 14px;
+  grid-template-columns: minmax(72px, auto) minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
 }
 
-.variant-row__title,
+.choice-row__label {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.choice-row__control {
+  min-width: 0;
+}
+
 .board-list__title {
   margin: 0 0 8px;
   font-size: 0.82rem;
@@ -237,23 +417,23 @@ body {
 
 .choice {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(auto-fit, minmax(84px, 1fr));
+  gap: 6px;
 }
 
 .choice__option {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  padding: 9px 11px;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 8px;
+  line-height: 1.3;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--surface);
   color: var(--text);
   font: inherit;
-  font-size: 0.9rem;
-  text-align: left;
+  font-size: 0.85rem;
+  text-align: center;
   cursor: pointer;
   transition: border-color 0.12s, background 0.12s;
 }
@@ -273,9 +453,10 @@ body {
   cursor: not-allowed;
 }
 
-.choice__hint {
-  font-weight: 400;
-  line-height: 1.35;
+/* A category with only one legal option should read as a value, not as a
+   full-width button. */
+.choice > :only-child {
+  max-width: 180px;
 }
 
 .btn {
@@ -316,7 +497,7 @@ body {
 input[type='text'],
 input[type='number'] {
   width: 100%;
-  padding: 8px 10px;
+  padding: 6px 9px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--surface);
@@ -332,12 +513,12 @@ input[type='range'] {
 .stepper {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
 }
 
 .stepper__value {
   min-width: 2.4em;
-  padding: 4px 8px;
+  padding: 3px 8px;
   border-radius: var(--radius-sm);
   background: var(--surface-2);
   text-align: center;
@@ -346,70 +527,71 @@ input[type='range'] {
 }
 
 .seed-row {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
-
-.tier-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 10px;
+  grid-template-columns: minmax(96px, auto) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
 }
 
-.tier-card {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 12px;
+.seed-row__label {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+/**
+ * The tier picker: five chips on one line, with the selected tier's
+ * description underneath. The old card-per-tier layout needed three times the
+ * height and pushed the rest of the form below the fold.
+ */
+.tier-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(86px, 1fr));
+  gap: 6px;
+}
+
+.tier-chip {
+  padding: 5px 6px;
+  line-height: 1.3;
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-sm);
   background: var(--surface);
   color: var(--text);
   font: inherit;
-  text-align: left;
+  font-size: 0.85rem;
+  font-weight: 600;
+  text-align: center;
   cursor: pointer;
   transition: border-color 0.12s, background 0.12s;
 }
 
-.tier-card:hover {
+.tier-chip:hover {
   border-color: var(--accent);
 }
 
-.tier-card.is-selected {
+.tier-chip.is-selected {
   border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+  color: var(--accent);
 }
 
-.tier-card__name {
-  font-weight: 700;
-}
-
-.tier-card__desc {
-  line-height: 1.35;
-}
-
-.tier-card__meta {
-  margin-top: 2px;
-  font-variant-numeric: tabular-nums;
-}
-
-.variant-grid {
+.variant-list {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 4px;
 }
 
-.setup__targets {
+.setup__heading {
+  margin: 0 0 7px;
+  font-size: 1.02rem;
+  letter-spacing: -0.01em;
+}
+
+.setup__summary {
   margin: 10px 0 0;
-  font-variant-numeric: tabular-nums;
-}
-
-.setup__actions {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  flex-wrap: wrap;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  font-size: 0.85rem;
 }
 
 /* ------------------------------------------------------------------ */
@@ -420,7 +602,7 @@ input[type='range'] {
   display: block;
   width: 100%;
   height: auto;
-  max-width: min(72vh, 720px);
+  max-width: min(54vh, 560px);
   margin: 0 auto;
   touch-action: manipulation;
 }
@@ -456,15 +638,30 @@ input[type='range'] {
   box-shadow: var(--shadow);
 }
 
+.challenge__heading {
+  margin: 0 0 12px;
+  font-size: 1.15rem;
+  letter-spacing: -0.01em;
+}
+
+/* A fixed column count, not an auto-fitting one: the bar's height must not
+   depend on its width, or a scrollbar appearing would reflow the bar, change
+   the page height, and set the scrollbar off again. */
 .challenge__bar {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 10px;
   margin-bottom: 16px;
 }
 
+@media (max-width: 560px) {
+  .challenge__bar {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 .stat {
-  flex: 1 1 110px;
+  min-width: 0;
   padding: 8px 12px;
   border-radius: var(--radius-sm);
   background: var(--surface-2);
@@ -485,7 +682,6 @@ input[type='range'] {
 }
 
 .stat--target {
-  flex: 1 1 150px;
   background: color-mix(in srgb, var(--accent) 14%, var(--surface));
 }
 
@@ -498,15 +694,10 @@ input[type='range'] {
   min-height: 38px;
 }
 
-.glyph-chip {
+.value-chip {
   display: inline-block;
   vertical-align: middle;
   line-height: 1;
-}
-
-.glyph-chip--text {
-  font-family: Helvetica, Arial, sans-serif;
-  font-weight: 700;
 }
 
 /* Inline, not flex: the message reads "That one is <chip>. Keep looking." and a
@@ -516,7 +707,7 @@ input[type='range'] {
   font-weight: 600;
 }
 
-.challenge__wrong .glyph-chip {
+.challenge__wrong .value-chip {
   margin: 0 3px;
 }
 
@@ -531,15 +722,6 @@ input[type='range'] {
 
 .challenge__status p {
   margin: 2px 0;
-}
-
-.challenge__paused {
-  color: var(--danger);
-  font-weight: 600;
-}
-
-.challenge__wrong {
-  color: var(--danger);
 }
 
 .challenge__actions {
@@ -612,16 +794,16 @@ input[type='range'] {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 20px;
+  padding: 14px 16px;
   box-shadow: var(--shadow);
 }
 
 .export__bar {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 12px;
   flex-wrap: wrap;
-  margin-bottom: 16px;
+  margin-bottom: 10px;
 }
 
 .export__progress {
@@ -636,20 +818,42 @@ input[type='range'] {
   color: var(--danger);
 }
 
+/**
+ * The preview scales to the width of the panel it lives in, and its page
+ * stack scrolls inside the panel instead of growing the document.
+ */
 .print-preview {
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 18px;
+  gap: 8px;
+  min-height: 0;
 }
 
 .print-preview__note {
   margin: 0;
-  align-self: flex-start;
+  font-size: 0.8rem;
+}
+
+.print-preview__pages {
+  width: 100%;
+  min-height: 0;
+  max-height: 760px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  /* `safe` keeps the first page reachable when the stack overflows. */
+  justify-content: safe center;
+  gap: 14px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  /* The page scale is measured from the panel above, never from this box, so
+     a scrollbar appearing cannot resize the preview. */
+  scrollbar-gutter: stable;
 }
 
 .print-page {
   margin: 0;
+  flex: none;
 }
 
 .print-page__paper {
@@ -693,6 +897,25 @@ input[type='range'] {
   gap: 8px;
   max-height: 60vh;
   overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+
+/* The board as it will be played, shown before the child starts. It takes the
+   space the result panel has left over, so it can never overflow the panel. */
+.board-preview {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.board-preview .static-board {
+  width: auto;
+  height: 100%;
+  max-width: 100%;
+  max-height: 100%;
 }
 
 .board-thumb {
@@ -726,22 +949,69 @@ input[type='range'] {
   font-size: 1rem;
 }
 
+/* The two-step delete confirmation lives inline, so it never blocks the page
+   with an OS modal and stays translatable. */
+.history__confirm {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.btn--danger {
+  border-color: var(--danger);
+  background: var(--danger);
+  color: #ffffff;
+}
+
+.btn--danger:hover:not(:disabled) {
+  border-color: var(--danger);
+  filter: brightness(1.08);
+}
+
 .history__list {
   list-style: none;
-  margin: 12px 0 0;
+  margin: 10px 0 0;
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 4px;
+  max-height: 168px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
 }
 
 .history__item {
   display: flex;
-  justify-content: space-between;
-  gap: 8px;
+  flex-direction: column;
+  gap: 4px;
   padding: 7px 0;
   border-bottom: 1px solid var(--border);
   font-size: 0.85rem;
+}
+
+.history__row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* The variations a result was played with — colour, size, board shape, and so
+   on — so two similar-looking results can be told apart. */
+.history__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.history__chip {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 0.72rem;
+  line-height: 1.5;
+  white-space: nowrap;
 }
 
 .history__main {

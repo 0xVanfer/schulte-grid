@@ -5,6 +5,7 @@ import {
   COLOR_INTENSITY,
   DEFAULT_INK,
   INTERFERENCE_PALETTE,
+  SIZE_FRACTION,
   SIZE_INTENSITY,
   tokenFor,
 } from '../config/tokens';
@@ -46,18 +47,26 @@ export function buildSequence(length: number, order: VariantSelection['order']):
 }
 
 /**
- * Pick which physical cells carry a value, and which ordinal each one gets.
+ * Pick which physical cells carry a value, and in which order they are hunted.
  *
- * The value-to-cell assignment is shuffled so that position never leaks the
- * answer, and so repeated sessions on one tier stay fresh.
+ * The **step** is the position in the hunt; the **value** is what the cell
+ * shows. Keeping the two apart is what makes the order modes mean anything:
+ * with the reverse order the first cell to find shows the largest value, and
+ * with the alternating order you go small, large, small, large. (Deriving the
+ * label from the step instead would make every mode hunt 1, 2, 3 … and only
+ * shuffle the board differently.)
  */
 function assignValues(
   cellCount: number,
   sequence: number[],
   rng: Rng,
-): Array<{ cellIndex: number; ordinal: number }> {
+): Array<{ cellIndex: number; step: number; value: number }> {
   const order = rng.shuffle(Array.from({ length: cellCount }, (_, i) => i));
-  return sequence.map((ordinal, i) => ({ cellIndex: order[i] as number, ordinal }));
+  return sequence.map((value, i) => ({
+    cellIndex: order[i] as number,
+    step: i + 1,
+    value,
+  }));
 }
 
 export interface GenerateOptions {
@@ -76,22 +85,25 @@ export function generateBoard(options: GenerateOptions): LevelBoard {
   const rng = new Rng(seed);
   const selection = normalizeSelection(tier, variants);
 
-  const placed = placeCells(selection.layout, grid, rng);
+  const placed = placeCells(selection.layout, grid);
   const totalCells = placed.length;
   const length = sequenceLengthFor(tier, grid, selection.density);
 
   const assignment = assignValues(totalCells, buildSequence(length, selection.order), rng);
-  const byCell = new Map<number, number>();
-  for (const { cellIndex, ordinal } of assignment) byCell.set(cellIndex, ordinal);
+  const byCell = new Map<number, { step: number; value: number }>();
+  for (const { cellIndex, step, value } of assignment) byCell.set(cellIndex, { step, value });
 
   const usesColor = selection.color !== 'none';
   const palette = INTERFERENCE_PALETTE.slice();
   const colorFraction = COLOR_INTENSITY[selection.color];
+  const sizeFraction = SIZE_FRACTION[selection.size];
   const sizeRange = selection.size === 'none' ? null : SIZE_INTENSITY[selection.size];
 
   const cells: Cell[] = placed.map((p, index) => {
-    const ordinal = byCell.get(index) ?? 0;
-    const isTarget = ordinal > 0;
+    const assigned = byCell.get(index);
+    const step = assigned?.step ?? 0;
+    const value = assigned?.value ?? 0;
+    const isTarget = step > 0;
 
     // Interference is applied to targets and fillers alike and is drawn
     // independently of `ordinal`, so neither colour nor font size can be used to
@@ -100,16 +112,17 @@ export function generateBoard(options: GenerateOptions): LevelBoard {
       ? rng.int(palette.length)
       : -1;
 
+    // Size interference is drawn from its own share of the board, so it works
+    // with the colour interference switched off.
     let fontScale = 1;
-    if (sizeRange && rng.bool(colorFraction)) {
+    if (sizeRange && rng.bool(sizeFraction)) {
       fontScale = rng.range(sizeRange.min, sizeRange.max);
     }
 
     return {
       id: index,
-      step: ordinal,
-      label: isTarget ? labelFor(ordinal, selection.content) : null,
-      glyph: isTarget ? glyphFor(ordinal, selection.content) : null,
+      step,
+      label: isTarget ? tokenFor(value, selection.content) : null,
       cx: p.cx,
       cy: p.cy,
       rx: p.rx,
@@ -135,17 +148,6 @@ export function generateBoard(options: GenerateOptions): LevelBoard {
   };
 }
 
-function labelFor(ordinal: number, content: VariantSelection['content']): string {
-  const t = tokenFor(ordinal, content);
-  return t.kind === 'text' ? t.text : '';
-}
-
-function glyphFor(ordinal: number, content: VariantSelection['content']) {
-  const t = tokenFor(ordinal, content);
-  if (t.kind === 'vector') return t;
-  return null;
-}
-
 /** Ink colour for a cell on a board. */
 export function cellInk(board: LevelBoard, cell: Cell): string {
   if (cell.colorIndex < 0) return DEFAULT_INK;
@@ -164,6 +166,12 @@ export interface BatchOptions {
    * `${baseSeed}#${i}` and the whole batch is reproducible.
    */
   baseSeed?: string;
+  /**
+   * Per-board seed overrides, indexed like the batch. A board the parent
+   * explicitly asked to re-roll gets its own seed here, which is how "another
+   * board" can differ from the seeded batch it came from.
+   */
+  seeds?: readonly (string | undefined)[];
 }
 
 /** Generate a batch of up to 24 boards. */
@@ -172,7 +180,7 @@ export function generateBatch(options: BatchOptions): LevelBoard[] {
   const base = options.baseSeed;
   const out: LevelBoard[] = [];
   for (let i = 0; i < count; i++) {
-    const seed = base ? `${base}#${i}` : randomSeed();
+    const seed = options.seeds?.[i] ?? (base ? `${base}#${i}` : randomSeed());
     out.push(
       generateBoard({
         tier: options.tier,

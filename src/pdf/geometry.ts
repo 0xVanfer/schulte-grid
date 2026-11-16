@@ -1,4 +1,4 @@
-import { LEVELS_PER_PAGE, type Orientation } from '../config/variants';
+import type { Orientation } from '../config/variants';
 
 export type { Orientation };
 
@@ -14,11 +14,35 @@ export type { Orientation };
 export const A4_SHORT = 595.276;
 export const A4_LONG = 841.89;
 
-/** Outer margin on a portrait page — about 15 mm, clear of any printer. */
+/** Outer margin on a page — about 15 mm, clear of any printer. */
 export const PORTRAIT_MARGIN = 42;
 
-/** Inset inside each landscape quadrant, giving the 2 × 2 block even gutters. */
-export const QUADRANT_INSET = 14;
+/** Inset around each board on a sheet that holds several of them. */
+export const SLOT_INSET = 14;
+
+/**
+ * How many grids share one sheet.
+ *
+ * This is the user's choice, independent of the page orientation: the same
+ * count fits both a portrait and a landscape sheet, and the boards come out the
+ * same size either way. The orientation only says which way the paper goes
+ * into the printer.
+ */
+export type BoardsPerPage = 1 | 2 | 4;
+
+/** The counts a parent can pick, smallest first. */
+export const BOARDS_PER_PAGE_OPTIONS: readonly BoardsPerPage[] = [1, 2, 4];
+
+/**
+ * Margin kept around each board's slot.
+ *
+ * One board alone on a page gets the full printer margin. Four on a sheet are
+ * meant to be folded once into two A5 halves, so they use a tighter inset to
+ * stay as large as possible in each half.
+ */
+function slotInset(perPage: BoardsPerPage): number {
+  return perPage === 4 ? SLOT_INSET : PORTRAIT_MARGIN;
+}
 
 export interface PageGeometry {
   width: number;
@@ -36,6 +60,23 @@ export function pageGeometry(orientation: Orientation): PageGeometry {
   return orientation === 'landscape'
     ? { width: A4_LONG, height: A4_SHORT }
     : { width: A4_SHORT, height: A4_LONG };
+}
+
+/**
+ * The grid a sheet is divided into.
+ *
+ * Two boards split the sheet along its **longer** axis — side by side on a
+ * landscape sheet, stacked on a portrait one — so two boards are the same size
+ * whichever way the paper goes in. Four are always a 2 × 2 block.
+ */
+export function pageArrangement(
+  orientation: Orientation,
+  perPage: BoardsPerPage,
+): { cols: number; rows: number } {
+  if (perPage === 1) return { cols: 1, rows: 1 };
+  if (perPage === 4) return { cols: 2, rows: 2 };
+  const page = pageGeometry(orientation);
+  return page.width >= page.height ? { cols: 2, rows: 1 } : { cols: 1, rows: 2 };
 }
 
 /** Fit a board of the given aspect into a slot, preserving aspect and centring. */
@@ -63,43 +104,34 @@ export function fitIntoSlot(
 /**
  * Where a single board sits on a page, for a board of the given aspect.
  *
- * Portrait: one board, centred in the printable area.
+ * The sheet is divided into equal cells; each board is inset from its own cell
+ * and then centred inside what is left. Because the inset is symmetric, a
+ * board's centre is always its cell's centre — which is what keeps the
+ * fold-once-into-two-A5-halves property true for every count.
  *
- * Landscape: the page is a 2 × 2 block of quadrants. That layout is chosen so
- * that folding the sheet once down the vertical centre line yields two A5
- * portrait halves, each carrying the two boards from one column — centred
- * horizontally, and centred as a pair vertically.
+ * `slot` is the board's index on the page, in reading order.
  */
 export function placementFor(
   orientation: Orientation,
   aspect: number,
   slot: number,
+  perPage: BoardsPerPage,
 ): Placement {
   const page = pageGeometry(orientation);
+  const { cols, rows } = pageArrangement(orientation, perPage);
+  const cellW = page.width / cols;
+  const cellH = page.height / rows;
+  const col = slot % cols;
+  const row = Math.floor(slot / cols);
+  const inset = slotInset(perPage);
 
-  if (orientation === 'portrait') {
-    const box = fitIntoSlot(
-      PORTRAIT_MARGIN,
-      PORTRAIT_MARGIN,
-      page.width - 2 * PORTRAIT_MARGIN,
-      page.height - 2 * PORTRAIT_MARGIN,
-      aspect,
-    );
-    return { x: box.x, y: box.y, width: box.width, height: box.height };
-  }
-
-  const col = slot % 2;
-  const row = Math.floor(slot / 2);
-  const qw = page.width / 2;
-  const qh = page.height / 2;
-  const box = fitIntoSlot(
-    col * qw + QUADRANT_INSET,
-    row * qh + QUADRANT_INSET,
-    qw - 2 * QUADRANT_INSET,
-    qh - 2 * QUADRANT_INSET,
+  return fitIntoSlot(
+    col * cellW + inset,
+    row * cellH + inset,
+    cellW - 2 * inset,
+    cellH - 2 * inset,
     aspect,
   );
-  return { x: box.x, y: box.y, width: box.width, height: box.height };
 }
 
 /** Every placement for a batch, in reading order. */
@@ -107,13 +139,13 @@ export function placements(
   count: number,
   orientation: Orientation,
   aspect: number,
+  perPage: BoardsPerPage,
 ): Placement[] {
-  const perPage = LEVELS_PER_PAGE[orientation];
   return Array.from({ length: count }, (_, i) =>
-    placementFor(orientation, aspect, i % perPage),
+    placementFor(orientation, aspect, i % perPage, perPage),
   );
 }
 
-export function pageCount(count: number, orientation: Orientation): number {
-  return Math.max(1, Math.ceil(count / LEVELS_PER_PAGE[orientation]));
+export function pageCount(count: number, perPage: BoardsPerPage): number {
+  return Math.max(1, Math.ceil(count / perPage));
 }

@@ -3,7 +3,7 @@
   "private": true,
   "version": "1.0.0",
   "type": "module",
-  "description": "Schulte Grid training generator — tier + variant driven board generation, on-screen challenge mode, and print-ready PDF export.",
+  "description": "Schulte Grid training generator \u2014 tier + variant driven board generation, on-screen challenge mode, and print-ready PDF export.",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
@@ -11,7 +11,8 @@
     "verify": "node scripts/run-verify.mjs",
     "verify:pdf": "node scripts/pdf-e2e.mjs",
     "check": "tsc -b && node scripts/run-verify.mjs && vite build",
-    "check:all": "npm run check && node scripts/pdf-e2e.mjs --serve --port 4399"
+    "check:all": "npm run check && node scripts/pdf-e2e.mjs --serve --port 4399 && node scripts/layout-e2e.mjs --serve --port 4401",
+    "verify:layout": "node scripts/layout-e2e.mjs"
   },
   "dependencies": {
     "jspdf": "^3.0.1",

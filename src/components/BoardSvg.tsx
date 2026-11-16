@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
-import type { FeedbackMode, HintMode, LevelBoard } from '../core/types';
+import type { LevelBoard } from '../core/types';
 import { CAP_CENTER_OFFSET, prepareBoard } from '../render/board';
 import { FRAME_STROKE } from '../config/tokens';
 import { cellInDirection, firstFocusable } from '../core/navigate';
@@ -11,8 +11,12 @@ import { useT } from '../i18n';
  * Consumes exactly the same `prepareBoard` model as the print renderer, so what
  * a child solves on screen is what comes out of the printer.
  *
+ * There is no "show the target" overlay: the board never points at the next
+ * cell. A wrong cell is drawn in red and stays that way until the right number
+ * is found.
+ *
  * Accessibility: the grid is a single tab stop with arrow-key movement between
- * cells (spatial, so it works for honeycomb and scattered layouts too) and
+ * cells (spatial, so it works for honeycomb and circular layouts too) and
  * Enter/Space to select.
  */
 
@@ -20,11 +24,7 @@ export interface BoardSvgProps {
   board: LevelBoard;
   /** Cell ids already found. */
   found: ReadonlySet<number>;
-  /** The ordinal the player must find next, or 0 once the board is solved. */
-  nextStep: number;
-  hint: HintMode;
-  feedback: FeedbackMode;
-  /** Cell id of a recent wrong tap, for the error flash; -1 when none. */
+  /** Cell id of the most recent wrong tap; -1 when none. */
   wrongCellId: number;
   onSelect: (cellId: number) => void;
   /** Grid key like "5x5", used in the accessible name. */
@@ -40,21 +40,12 @@ const KEY_DIR: Record<string, Dir> = {
   ArrowDown: 'down',
 };
 
-/** How far the hint outline sits outside the cell frame, as a fraction. */
-const HINT_INSET = 1.22;
-
 export function BoardSvg(props: BoardSvgProps) {
-  const { board, found, nextStep, hint, feedback, wrongCellId, onSelect, gridLabel } = props;
+  const { board, found, wrongCellId, onSelect, gridLabel } = props;
   const { t } = useT();
   const prepared = useMemo(() => prepareBoard(board), [board]);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [cursor, setCursor] = useState(() => firstFocusable(board));
-
-  /** The single cell the "show target" hint points at. */
-  const hintCellId = useMemo(() => {
-    if (hint === 'off' || nextStep <= 0) return -1;
-    return board.cells.find((c) => c.step === nextStep)?.id ?? -1;
-  }, [hint, nextStep, board]);
 
   const moveFocus = useCallback((cellId: number) => {
     setCursor(cellId);
@@ -90,8 +81,7 @@ export function BoardSvg(props: BoardSvgProps) {
     setCursor(firstFocusable(board));
   }
 
-  const showError = feedback !== 'off' && wrongCellId >= 0;
-  const showTarget = hint === 'explicit' && hintCellId >= 0;
+  const showError = wrongCellId >= 0;
   const ringStroke = '#1a73e8';
 
   return (
@@ -120,27 +110,11 @@ export function BoardSvg(props: BoardSvgProps) {
         );
       })}
 
-      {/* Glyphs. Found cells fade rather than disappear, so the board's shape
+      {/* Values. Found cells fade rather than disappear, so the board's shape
           stays readable and the child keeps spatial context. */}
       {prepared.cells.map((rc) => {
         if (rc.cell.step === 0) return null;
         const dim = found.has(rc.cell.id) ? 0.2 : 1;
-        if (rc.glyph) {
-          const g = rc.glyph;
-          return (
-            <path
-              key={`glyph-${rc.cell.id}`}
-              d={g.hole ? `${g.path} ${g.hole}` : g.path}
-              transform={`translate(${rc.x} ${rc.y})${g.rotation ? ` rotate(${g.rotation})` : ''}`}
-              fill={g.outline ? 'none' : rc.ink}
-              stroke={g.outline ? rc.ink : 'none'}
-              strokeWidth={g.strokeWidth}
-              fillRule={g.evenOdd ? 'evenodd' : 'nonzero'}
-              opacity={dim}
-              pointerEvents="none"
-            />
-          );
-        }
         return rc.cell.label ? (
           <text
             key={`text-${rc.cell.id}`}
@@ -157,29 +131,6 @@ export function BoardSvg(props: BoardSvgProps) {
           </text>
         ) : null;
       })}
-
-      {/* Hint outline, above glyphs so a neighbouring cell can never cover it.
-          Sized from the cell's own box rather than a fixed radius, so it hugs a
-          square cell, a round cell and a hexagon equally well. */}
-      {showTarget
-        ? prepared.cells
-            .filter((rc) => rc.cell.id === hintCellId)
-            .map((rc) => (
-              <rect
-                key="hint"
-                x={rc.x - rc.rx * HINT_INSET}
-                y={rc.y - rc.ry * HINT_INSET}
-                width={rc.rx * 2 * HINT_INSET}
-                height={rc.ry * 2 * HINT_INSET}
-                rx={Math.min(rc.rx, rc.ry) * 0.35}
-                fill="none"
-                stroke={ringStroke}
-                strokeWidth={rc.frameStroke * 2}
-                strokeDasharray={`${rc.frameStroke * 5} ${rc.frameStroke * 4}`}
-                pointerEvents="none"
-              />
-            ))
-        : null}
 
       {/* Focus ring for keyboard users. */}
       {prepared.cells
@@ -226,11 +177,12 @@ export function BoardSvg(props: BoardSvgProps) {
               onSelect(rc.cell.id);
             }}
           >
-            <rect
-              x={rc.x - rc.rx}
-              y={rc.y - rc.ry}
-              width={rc.rx * 2}
-              height={rc.ry * 2}
+            {/* Follow the cell's own shape. A bounding rectangle would steal
+                clicks from neighbours on a honeycomb board, where consecutive
+                rows interlock. */}
+            <path
+              d={rc.framePath}
+              transform={`translate(${rc.x} ${rc.y})`}
               fill="transparent"
               pointerEvents="all"
             />

@@ -191,7 +191,7 @@ const SCENARIOS = [
     name: 'landscape 2x2, 4 boards',
     setup: {
       tierId: 'advanced', gridRows: 6, gridCols: 6, count: 4, mode: 'print',
-      orientation: 'landscape', seed: 'e2e-landscape',
+      orientation: 'landscape', boardsPerPage: 4, seed: 'e2e-landscape',
       variants: { content: 'numbers', order: 'forward', color: 'none', size: 'none', layout: 'rectangular', density: 'full' },
     },
     expect: { pages: 1, landscape: true, textRequired: true, colorsRequired: false },
@@ -200,7 +200,7 @@ const SCENARIOS = [
     name: 'landscape, 8 boards, strong colour',
     setup: {
       tierId: 'advanced', gridRows: 6, gridCols: 6, count: 8, mode: 'print',
-      orientation: 'landscape', seed: 'e2e-colour',
+      orientation: 'landscape', boardsPerPage: 4, seed: 'e2e-colour',
       variants: { content: 'numbers', order: 'forward', color: 'strong', size: 'none', layout: 'rectangular', density: 'full' },
     },
     expect: { pages: 2, landscape: true, textRequired: true, colorsRequired: true },
@@ -209,20 +209,39 @@ const SCENARIOS = [
     name: 'portrait 1-up, 3 boards, letters',
     setup: {
       tierId: 'beginner', gridRows: 4, gridCols: 4, count: 3, mode: 'print',
-      orientation: 'portrait', seed: 'e2e-portrait',
+      orientation: 'portrait', boardsPerPage: 1, seed: 'e2e-portrait',
       variants: { content: 'letters', order: 'forward', color: 'none', size: 'none', layout: 'rectangular', density: 'full' },
     },
     expect: { pages: 3, landscape: false, textRequired: true, colorsRequired: false },
   },
   {
-    name: 'expert non-square symbols, portrait',
+    // The count is independent of the orientation: four fit a portrait sheet too.
+    name: 'portrait 2x2, 4 boards',
+    setup: {
+      tierId: 'advanced', gridRows: 6, gridCols: 6, count: 4, mode: 'print',
+      orientation: 'portrait', boardsPerPage: 4, seed: 'e2e-portrait-four',
+      variants: { content: 'numbers', order: 'forward', color: 'none', size: 'none', layout: 'rectangular', density: 'full' },
+    },
+    expect: { pages: 1, landscape: false, textRequired: true, colorsRequired: false },
+  },
+  {
+    // Two per sheet, side by side on a landscape sheet.
+    name: 'landscape 2-up, 2 boards',
+    setup: {
+      tierId: 'advanced', gridRows: 6, gridCols: 6, count: 2, mode: 'print',
+      orientation: 'landscape', boardsPerPage: 2, seed: 'e2e-landscape-two',
+      variants: { content: 'numbers', order: 'forward', color: 'none', size: 'none', layout: 'rectangular', density: 'full' },
+    },
+    expect: { pages: 1, landscape: true, textRequired: true, colorsRequired: false },
+  },
+  {
+    name: 'expert non-square honeycomb, portrait',
     setup: {
       tierId: 'expert', gridRows: 8, gridCols: 10, count: 2, mode: 'print',
-      orientation: 'portrait', seed: 'e2e-symbols',
-      variants: { content: 'symbols', order: 'forward', color: 'strong', size: 'strong', layout: 'hexagonal', density: 'full' },
+      orientation: 'portrait', boardsPerPage: 1, seed: 'e2e-hex',
+      variants: { content: 'letters', order: 'forward', color: 'strong', size: 'strong', layout: 'hexagonal', density: 'full' },
     },
-    // Vector glyphs only: there is no text on these pages by design.
-    expect: { pages: 2, landscape: false, textRequired: false, colorsRequired: true },
+    expect: { pages: 2, landscape: false, textRequired: true, colorsRequired: true },
   },
 ];
 
@@ -278,7 +297,7 @@ async function run() {
     async function runScenario(scenario) {
       const state = {
         results: [],
-        lastSetup: { ...scenario.setup, hint: 'off', feedback: 'off' },
+        lastSetup: { ...scenario.setup },
       };
 
       // Seed the saved setup before the app boots, so the first render already

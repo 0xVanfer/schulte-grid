@@ -14,19 +14,28 @@
 import { Rng } from '../src/core/rng';
 import { buildSequence, cellInk, generateBatch, generateBoard } from '../src/core/generate';
 import { cellInDirection, firstFocusable } from '../src/core/navigate';
+import { sanitizeSetup, variantsForMode } from '../src/state/setup';
+import { sanitizeResults } from '../src/state/storage';
 import { DIFFICULTY_TIERS, cellCount, getTier, hasTier } from '../src/config/tiers';
 import {
   MAX_BATCH,
+  MIN_BATCH,
   MIN_SEQUENCE_LENGTH,
+  VARIANT_CATALOG,
   allowedValues,
   defaultSelectionFor,
   normalizeSelection,
   sequenceLengthFor,
 } from '../src/config/variants';
-import { SYMBOL_POOL } from '../src/config/tokens';
 import { boardAspect, boardMarkup, prepareBoard } from '../src/render/board';
-import { A4_LONG, A4_SHORT, fitIntoSlot, pageCount, placementFor } from '../src/pdf/geometry';
+import { letterToken } from '../src/config/tokens';
+import { layoutAspect } from '../src/core/layout';
+import { A4_LONG, A4_SHORT, fitIntoSlot, pageCount, pageGeometry, placementFor } from '../src/pdf/geometry';
+import { AVAILABLE_LOCALES, LOCALE_META, RESOURCES } from '../src/i18n/registry';
 import type { LayoutShape, LevelBoard, VariantSelection } from '../src/core/types';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 /* ------------------------------------------------------------------ */
 /* Harness                                                             */
@@ -58,7 +67,7 @@ function approx(a: number, b: number, epsilon = 1e-6): boolean {
 /* ------------------------------------------------------------------ */
 
 const ALL_TIERS = DIFFICULTY_TIERS;
-const ALL_LAYOUTS: LayoutShape[] = ['rectangular', 'circular', 'hexagonal', 'scattered'];
+const ALL_LAYOUTS: LayoutShape[] = ['rectangular', 'circular', 'hexagonal'];
 
 function baseVariants(overrides: Partial<VariantSelection> = {}): VariantSelection {
   return {
@@ -79,6 +88,74 @@ function* allCombos(): Generator<{ tierId: string; grid: { rows: number; cols: n
       yield { tierId: tier.id, grid };
     }
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* i18n helpers                                                        */
+/* ------------------------------------------------------------------ */
+
+/** The locale dictionaries, keyed by locale code. */
+const LOCALE_DICTS = RESOURCES as Record<string, Record<string, string>>;
+
+/** The `{name}` tokens inside a template, in order. */
+function placeholders(template: string): string[] {
+  return [...template.matchAll(/\{(\w+)\}/g)].map((match) => match[1]!);
+}
+
+/**
+ * Whether a key the UI asks for will actually produce a string.
+ *
+ * `translate()` falls back from `<key>_<plural>` to `<key>`, so a base key
+ * counts as resolvable when at least one of its plural forms exists.
+ */
+function resolves(key: string, dict: Record<string, string>): boolean {
+  return key in dict || `${key}_one` in dict || `${key}_other` in dict;
+}
+
+/** Project root, found by walking up from this bundled script. */
+function projectRoot(): string {
+  let dir = dirname(fileURLToPath(import.meta.url));
+  for (let i = 0; i < 8; i++) {
+    if (existsSync(join(dir, 'src', 'i18n', 'locales', 'en.ts'))) return dir;
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  throw new Error('cannot locate the project root');
+}
+
+/**
+ * Every key the UI asks for, as literals plus the families it builds at runtime.
+ *
+ * Template-literal keys (`t(`tier.${id}`)`) cannot be read literally; the
+ * family prefix they share (`tier.`) is collected instead, and the config
+ * checks confirm every value in that family has a label.
+ */
+function collectKeyUsage(root: string): { literals: Set<string>; families: string[] } {
+  const literals = new Set<string>();
+  const families = new Set<string>();
+  const visit = (dir: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        visit(full);
+      } else if (/\.tsx?$/.test(entry.name)) {
+        const source = readFileSync(full, 'utf8');
+        for (const match of source.matchAll(/\bt\(\s*'([a-z0-9_.]+)'/g)) literals.add(match[1]!);
+        for (const match of source.matchAll(/\bt\(\s*"([a-z0-9_.]+)"/g)) literals.add(match[1]!);
+        for (const match of source.matchAll(/\bt\(\s*[`'"]([a-z0-9_.]*)\$/g)) {
+          if (match[1]) families.add(match[1]);
+        }
+      }
+    }
+  };
+  visit(join(root, 'src'));
+  return { literals, families: [...families] };
+}
+
+/** Every literal `t('...')` key used anywhere in `src/`. */
+function collectLiteralKeys(root: string): string[] {
+  return [...collectKeyUsage(root).literals];
 }
 
 /* ------------------------------------------------------------------ */
@@ -143,6 +220,60 @@ section('Solve order');
 }
 
 /* ------------------------------------------------------------------ */
+/* 1b. The order on the board itself                                   */
+/* ------------------------------------------------------------------ */
+
+section('Solve order on the board');
+{
+  const n = 9;
+  const grid = { rows: 3, cols: 3 };
+  const tier = getTier('intermediate');
+
+  for (const order of ['forward', 'reverse', 'alternating'] as const) {
+    const board = generateBoard({
+      tier,
+      grid,
+      variants: baseVariants({ order }),
+      seed: `order-${order}`,
+    });
+
+    // The values in the order the player has to hunt them.
+    const hunted = board.cells
+      .filter((c) => c.step > 0)
+      .sort((a, b) => a.step - b.step)
+      .map((c) => c.label);
+
+    check(
+      `[${order}] the board is hunted in the chosen order`,
+      hunted.join(',') === buildSequence(n, order).join(','),
+      hunted.join(','),
+    );
+    check(
+      `[${order}] the first target is the one the mode names`,
+      hunted[0] === String(buildSequence(n, order)[0]),
+      String(hunted[0]),
+    );
+
+    // Every value still appears exactly once.
+    const values = board.cells.filter((c) => c.step > 0).map((c) => c.label!).sort((a, b) => Number(a) - Number(b));
+    check(
+      `[${order}] every value appears once`,
+      values.join(',') === buildSequence(n, order).slice().sort((a, b) => a - b).join(','),
+      values.join(','),
+    );
+  }
+
+  // The modes must produce genuinely different boards, not just a different
+  // label on the same layout.
+  const layouts = (['forward', 'reverse', 'alternating'] as const).map((order) => {
+    const board = generateBoard({ tier, grid, variants: baseVariants({ order }), seed: 'same-seed' });
+    return board.cells.map((c) => `${c.id}:${c.label}`).join('|');
+  });
+  check('the three orders lay the board out differently',
+    new Set(layouts).size === 3, `${new Set(layouts).size} distinct`);
+}
+
+/* ------------------------------------------------------------------ */
 /* 3. Board shape                                                      */
 /* ------------------------------------------------------------------ */
 
@@ -182,10 +313,15 @@ section('Board shape across tiers, grids and layouts');
         || c.cy - c.ry < -0.02 || c.cy + c.ry > 1.02);
       if (overflow) boundsFailures++;
 
-      // Non-square grids must report a matching aspect so cells stay square.
+      // Each layout must report the aspect its cells were designed for,
+      // otherwise the renderer would stretch them.
       const wantAspect = board.variants.layout === 'rectangular'
         ? grid.cols / grid.rows
-        : 1;
+        : board.variants.layout === 'hexagonal'
+          // Independently derived: a honeycomb is 2·cols+1 wide and
+          // √3·rows + 1/√3 tall, in hexagon half-widths.
+          ? (2 * grid.cols + 1) / (Math.sqrt(3) * grid.rows + 1 / Math.sqrt(3))
+          : 1;
       if (!approx(boardAspect(board), wantAspect, 1e-9)) aspectFailures++;
     }
   }
@@ -195,6 +331,92 @@ section('Board shape across tiers, grids and layouts');
   check('all combinations have a valid sequence', stepFailures === 0, `${stepFailures} bad`);
   check('no cell overflows the board box', boundsFailures === 0, `${boundsFailures} bad`);
   check('aspect matches layout', aspectFailures === 0, `${aspectFailures} bad`);
+}
+
+/* ------------------------------------------------------------------ */
+/* 3b. Honeycomb tiling                                                */
+/* ------------------------------------------------------------------ */
+
+section('Honeycomb tiling (no gaps)');
+{
+  const grid = { rows: 5, cols: 5 };
+  const board = generateBoard({
+    tier: getTier('intermediate'),
+    grid,
+    variants: baseVariants({ layout: 'hexagonal' }),
+    seed: 'hex',
+  });
+  const aspect = boardAspect(board);
+
+  // The tiling, restated independently of the implementation: a regular
+  // pointy-top hexagon is 1 wide and 2/√3 tall (half-extents); rows are offset
+  // half a width and dropped 3/4 of a height.
+  const HW = 1;
+  const HH = 2 / Math.sqrt(3);
+  const pitchX = 2 * HW;
+  const pitchY = 1.5 * HH;
+  const width = grid.cols * pitchX + HW;
+  const height = pitchY * (grid.rows - 1) + 2 * HH;
+
+  const cellAt = (r: number, c: number) => board.cells[r * grid.cols + c]!;
+
+  const onTiling = board.cells.every((cell, i) => {
+    const r = Math.floor(i / grid.cols);
+    const c = i % grid.cols;
+    const shift = r % 2 === 0 ? 0 : HW;
+    return approx(cell.cx, (c * pitchX + shift + HW) / width, 1e-9)
+      && approx(cell.cy, (r * pitchY + HH) / height, 1e-9);
+  });
+  check('every honeycomb cell sits on the exact tiling', onTiling);
+
+  // Neighbours must share an edge, not sit near one. Two regular hexagons that
+  // touch have their centres exactly 2·rx apart, in the board's own units.
+  const physRx = (cell: { rx: number }) => cell.rx * aspect;
+  const horiz = cellAt(0, 0);
+  const horizNext = cellAt(0, 1);
+  const horizGap = (horizNext.cx - horiz.cx) * aspect - 2 * physRx(horiz);
+  check('horizontal neighbours touch exactly', approx(horizGap, 0, 1e-9), `${horizGap}`);
+
+  const diag = cellAt(1, 0);
+  const dx = (diag.cx - horiz.cx) * aspect;
+  const dy = diag.cy - horiz.cy;
+  const diagDistance = Math.hypot(dx, dy);
+  check('diagonal neighbours touch exactly',
+    approx(diagDistance, 2 * physRx(horiz), 1e-9), `${diagDistance}`);
+
+  // The board is wider than it is tall, because the rows overlap sideways.
+  check('a honeycomb board declares a wide aspect', aspect > 1, `${aspect.toFixed(3)}`);
+
+  // And the hexagons themselves are regular, not squashed.
+  const ratio = cellAt(0, 0).ry / (cellAt(0, 0).rx * aspect);
+  check('honeycomb cells are regular hexagons', approx(ratio, 2 / Math.sqrt(3), 1e-9), `${ratio}`);
+}
+
+/* ------------------------------------------------------------------ */
+/* 3c. Mode rules                                                      */
+/* ------------------------------------------------------------------ */
+
+section('Mode rules');
+{
+  const setup = {
+    tierId: 'intermediate',
+    gridRows: 5,
+    gridCols: 5,
+    variants: baseVariants({ order: 'reverse' }),
+    count: 4,
+    mode: 'screen' as const,
+    orientation: 'landscape' as const,
+    boardsPerPage: 4 as const,
+    seed: '',
+  };
+
+  check('screen practice keeps the chosen order',
+    variantsForMode(setup).order === 'reverse');
+  check('print always prints in ascending order',
+    variantsForMode({ ...setup, mode: 'print' }).order === 'forward');
+  check('print keeps every other setting',
+    variantsForMode({ ...setup, mode: 'print' }).content
+      === variantsForMode(setup).content);
 }
 
 /* ------------------------------------------------------------------ */
@@ -216,7 +438,7 @@ section('Determinism (spec §3.2, §7)');
 
   for (let i = 0; i < trials; i++) {
     const seed = `repeat-${i}`;
-    const variants = baseVariants({ layout: ALL_LAYOUTS[i % 4], color: 'strong', size: 'strong', content: 'symbols' });
+    const variants = baseVariants({ layout: ALL_LAYOUTS[i % 3], color: 'strong', size: 'strong', content: 'letters' });
     const a = generateBoard({ tier, grid: { rows: 6, cols: 6 }, variants, seed, id: 'x', createdAt: 'T0' });
     const b = generateBoard({ tier, grid: { rows: 6, cols: 6 }, variants, seed, id: 'y', createdAt: 'T1' });
     if (fingerprint(a) === fingerprint(b)) identical++;
@@ -297,6 +519,49 @@ section('Colour and size interference never encode the order');
   const mid = (36 + 1) / 2;
 
   check('boards were actually generated for the leak test', boardsTested === 200);
+
+  /**
+   * Each kind of interference stands on its own. Size interference used to be
+   * drawn from the colour share of the board, so switching colour off quietly
+   * switched size off with it.
+   */
+  const rates = (variants: Partial<VariantSelection>) => {
+    let scaled = 0;
+    let coloured = 0;
+    let total = 0;
+    for (let i = 0; i < 40; i++) {
+      const board = generateBoard({
+        tier: getTier('advanced'),
+        grid: { rows: 6, cols: 6 },
+        variants: baseVariants(variants),
+        seed: `size-${i}-${JSON.stringify(variants)}`,
+      });
+      for (const cell of board.cells) {
+        if (cell.step <= 0) continue;
+        total++;
+        if (Math.abs(cell.fontScale - 1) > 0.01) scaled++;
+        if (cell.colorIndex >= 0) coloured++;
+      }
+    }
+    const n = Math.max(1, total);
+    return { scaled: scaled / n, coloured: coloured / n, total };
+  };
+
+  const sizeOnly = rates({ color: 'none', size: 'strong' });
+  const colorOnly = rates({ color: 'strong', size: 'none' });
+  const neither = rates({ color: 'none', size: 'none' });
+
+  check('size interference works with the colour interference off',
+    sizeOnly.scaled > 0.3, `${sizeOnly.scaled.toFixed(3)} of ${sizeOnly.total} cells`);
+  check('colour interference works with the size interference off',
+    colorOnly.coloured > 0.3, `${colorOnly.coloured.toFixed(3)} of ${colorOnly.total} cells`);
+  check('size interference leaves the colours alone',
+    sizeOnly.coloured === 0, `${sizeOnly.coloured.toFixed(3)}`);
+  check('colour interference leaves the sizes alone',
+    colorOnly.scaled === 0, `${colorOnly.scaled.toFixed(3)}`);
+  check('no interference means nothing is styled',
+    neither.scaled === 0 && neither.coloured === 0,
+    `${neither.scaled.toFixed(3)} / ${neither.coloured.toFixed(3)}`);
   check('colour rate is comparable early vs late in the sequence',
     Math.abs(rateFirst - rateLast) < 0.03, `${rateFirst.toFixed(3)} vs ${rateLast.toFixed(3)}`);
   check('colour actually appears (the test is not vacuous)',
@@ -331,8 +596,8 @@ section('Tier configuration');
   for (const from of ALL_TIERS) {
     for (const to of ALL_TIERS) {
       const extreme = baseVariants({
-        content: 'symbols', order: 'alternating', color: 'strong',
-        size: 'strong', layout: 'scattered', density: 'reduced',
+        content: 'letters', order: 'alternating', color: 'strong',
+        size: 'strong', layout: 'hexagonal', density: 'reduced',
       });
       const normalized = normalizeSelection(to, extreme);
       for (const c of ['content', 'order', 'color', 'size', 'layout', 'density'] as const) {
@@ -345,7 +610,7 @@ section('Tier configuration');
   check('normalizeSelection always lands on legal values', illegal.length === 0, illegal.slice(0, 4).join(', '));
 
   // Switching tiers should preserve what it can, not reset everything.
-  const strong = baseVariants({ color: 'strong', size: 'strong', layout: 'scattered', content: 'symbols' });
+  const strong = baseVariants({ color: 'strong', size: 'strong', layout: 'hexagonal', content: 'letters' });
   const downgraded = normalizeSelection(getTier('starter'), strong);
   check('downgrading to a restrictive tier keeps values it can',
     downgraded.content === 'letters' && downgraded.color === 'none'
@@ -398,7 +663,7 @@ section('Cell density');
   const blank = board.cells.filter((c) => c.step === 0).length;
   check('reduced boards keep every physical cell', board.cells.length === 16);
   check('reduced boards blank the unused cells', blank > 0 && labelled === board.sequenceLength);
-  check('blank cells carry no value', board.cells.filter((c) => c.step === 0).every((c) => c.label === null && c.glyph === null));
+  check('blank cells carry no value', board.cells.filter((c) => c.step === 0).every((c) => c.label === null));
 }
 
 /* ------------------------------------------------------------------ */
@@ -412,7 +677,7 @@ section('Content types');
   const numbers = generateBoard({ tier, grid: { rows: 5, cols: 5 }, variants: baseVariants({ content: 'numbers' }), seed: 'c' });
   const labels = numbers.cells.filter((c) => c.step > 0).map((c) => c.label).sort((a, b) => Number(a) - Number(b));
   check('numbers produce 1..n', labels.every((v, i) => v === String(i + 1)));
-  check('numbers use text, not vector glyphs', numbers.cells.filter((c) => c.step > 0).every((c) => c.glyph === null));
+  check('every number cell carries text', numbers.cells.filter((c) => c.step > 0).every((c) => (c.label ?? '').length > 0));
 
   const letters = generateBoard({ tier, grid: { rows: 5, cols: 5 }, variants: baseVariants({ content: 'letters' }), seed: 'c' });
   const lettersSorted = letters.cells.filter((c) => c.step > 0).map((c) => c.label!);
@@ -420,23 +685,27 @@ section('Content types');
   check('letters start at A', lettersSorted.includes('A') && lettersSorted.includes('E'));
   check('letters stay WinAnsi safe', lettersSorted.every((l) => /^[A-Z]{1,2}$/.test(l)));
 
-  const symbols = generateBoard({ tier, grid: { rows: 5, cols: 5 }, variants: baseVariants({ content: 'symbols' }), seed: 'c' });
-  const glyphs = symbols.cells.filter((c) => c.step > 0);
-  check('symbols use vector glyphs, not text', glyphs.every((c) => c.glyph !== null && c.label === ''));
+  // Past Z the alphabet continues in spreadsheet style, so a 81-cell board
+  // still has 81 distinct values.
+  check('letters continue past Z',
+    letterToken(26) === 'Z' && letterToken(27) === 'AA'
+    && letterToken(28) === 'AB' && letterToken(53) === 'BA');
 
-  // A 9x9 symbol board needs 81 distinct glyphs to stay unambiguous.
-  const expert = getTier('expert');
-  const big = generateBoard({
-    tier: expert, grid: { rows: 9, cols: 9 },
-    variants: baseVariants({ content: 'symbols' }), seed: 'c',
+  const bigLetters = generateBoard({
+    tier: getTier('expert'), grid: { rows: 9, cols: 9 },
+    variants: baseVariants({ content: 'letters' }), seed: 'c',
   });
-  const glyphsBig = big.cells.filter((c) => c.step > 0);
-  // Identify a cell by whichever rendering it uses, vector or text.
-  const shapes = new Set(glyphsBig.map((c) => (c.glyph ? JSON.stringify(c.glyph) : `t:${c.label}`)));
-  check('81-cell symbol board keeps glyphs distinct', shapes.size === 81, `${shapes.size} distinct`);
-  check('81-cell symbol board needs no text fallback',
-    glyphsBig.every((c) => c.glyph !== null));
-  check('the symbol pool covers a full expert board', SYMBOL_POOL.length >= 81, `${SYMBOL_POOL.length}`);
+  const bigLabels = bigLetters.cells.filter((c) => c.step > 0).map((c) => c.label!);
+  check('an 81-cell letter board keeps every value distinct',
+    bigLabels.length === 81 && new Set(bigLabels).size === 81,
+    `${new Set(bigLabels).size} distinct`);
+
+  // Numbers and letters are the only content: a child reads both without a
+  // legend, and both survive the trip through the PDF's Helvetica font.
+  check('no tier offers vector shapes as content',
+    ALL_TIERS.every((t) => !allowedValues(t, 'content').includes('symbols')));
+  check('no tier offers a scattered layout',
+    ALL_TIERS.every((t) => !allowedValues(t, 'layout').includes('scattered')));
 }
 
 /* ------------------------------------------------------------------ */
@@ -463,6 +732,29 @@ section('Batch generation');
   check('count is clamped to the documented range',
     generateBatch({ tier, grid: { rows: 5, cols: 5 }, variants: baseVariants(), count: 999 }).length === MAX_BATCH
     && generateBatch({ tier, grid: { rows: 5, cols: 5 }, variants: baseVariants(), count: 0 }).length === 1);
+
+  /**
+   * "Another board" has to mean another board. A per-board seed override
+   * replaces exactly that board and leaves the rest of the batch alone.
+   */
+  const seeded = generateBatch({
+    tier, grid: { rows: 5, cols: 5 }, variants: baseVariants(), count: 4, baseSeed: 'reroll',
+  });
+  const rerolled = generateBatch({
+    tier, grid: { rows: 5, cols: 5 }, variants: baseVariants(), count: 4, baseSeed: 'reroll',
+    seeds: [undefined, 'a-brand-new-board', undefined, undefined],
+  });
+  const layout = (b: { cells: Array<{ cx: number; cy: number; label: string | null }> }) =>
+    b.cells.map((c) => `${c.cx.toFixed(5)},${c.cy.toFixed(5)},${c.label}`).join('|');
+
+  check('a re-rolled board is a different board',
+    layout(rerolled[1]!) !== layout(seeded[1]!));
+  check('a re-roll leaves the other boards alone',
+    layout(rerolled[0]!) === layout(seeded[0]!)
+    && layout(rerolled[2]!) === layout(seeded[2]!)
+    && layout(rerolled[3]!) === layout(seeded[3]!));
+  check('a re-roll keeps the same number of targets',
+    rerolled[1]!.sequenceLength === seeded[1]!.sequenceLength);
 }
 
 /* ------------------------------------------------------------------ */
@@ -474,7 +766,7 @@ section('SVG markup');
   const tier = getTier('advanced');
   const board = generateBoard({
     tier, grid: { rows: 6, cols: 6 },
-    variants: baseVariants({ color: 'strong', size: 'strong', content: 'symbols', layout: 'hexagonal' }),
+    variants: baseVariants({ color: 'strong', size: 'strong', content: 'letters', layout: 'hexagonal' }),
     seed: 'markup',
   });
   const markup = boardMarkup(board);
@@ -503,11 +795,11 @@ section('SVG markup');
     !/<title|<text[^>]*>[^<]*[Ff]ind/.test(markup));
 
   // Only the four entities `boardMarkup` itself emits may appear unescaped.
-  const symbolMarkup = boardMarkup(generateBoard({
-    tier, grid: { rows: 5, cols: 5 }, variants: baseVariants({ content: 'symbols' }), seed: 'esc',
+  const letterMarkup = boardMarkup(generateBoard({
+    tier, grid: { rows: 5, cols: 5 }, variants: baseVariants({ content: 'letters' }), seed: 'esc',
   }));
   check('markup contains no unescaped ampersands',
-    !/&(?!amp;|lt;|gt;|quot;)/.test(symbolMarkup + markup));
+    !/&(?!amp;|lt;|gt;|quot;)/.test(letterMarkup + markup));
 
   // Interference colour must survive into the markup.
   const colored = generateBoard({
@@ -540,8 +832,8 @@ section('Page geometry (spec §5)');
 {
   check('A4 portrait is 595.28 × 841.89 pt', approx(A4_SHORT, 595.276, 1e-6) && approx(A4_LONG, 841.89, 1e-6));
 
-  // Portrait: one board, centred, clear of the margins.
-  const p = placementFor('portrait', 1, 0);
+  // One board per page: centred on the sheet, clear of the margins.
+  const p = placementFor('portrait', 1, 0, 1);
   check('portrait centres the board horizontally',
     approx(p.x + p.width / 2, A4_SHORT / 2, 1e-6), `${p.x + p.width / 2}`);
   check('portrait centres the board vertically',
@@ -549,18 +841,44 @@ section('Page geometry (spec §5)');
   check('portrait keeps the board clear of the margins', p.x > 40 && p.y > 40 && p.x + p.width < A4_SHORT - 40);
   check('a square board fills the printable width', approx(p.width, A4_SHORT - 84, 1e-6), `${p.width}`);
   check('a square board is not stretched', approx(p.width, p.height, 1e-6));
-  const tall = placementFor('portrait', 0.5, 0);
+  const tall = placementFor('portrait', 0.5, 0, 1);
   check('a tall board fills the printable height', approx(tall.height, A4_LONG - 84, 1e-6), `${tall.height}`);
   check('a tall board keeps its aspect', approx(tall.width / tall.height, 0.5, 1e-9));
 
-  // Landscape: 2 × 2 quadrants, no overlap, equal gutters.
-  const l = [0, 1, 2, 3].map((i) => placementFor('landscape', 1, i));
+  /**
+   * The count is the parent's choice and says nothing about the orientation:
+   * the same count has to fit — and fit just as well — on both sheet shapes.
+   */
+  for (const perPage of [1, 2, 4] as const) {
+    for (const orientation of ['portrait', 'landscape'] as const) {
+      const spots = Array.from({ length: perPage }, (_, i) => placementFor(orientation, 1, i, perPage));
+      const page = pageGeometry(orientation);
+
+      check(`[${orientation} × ${perPage}] every board has its own slot`,
+        new Set(spots.map((s) => `${s.x.toFixed(3)},${s.y.toFixed(3)}`)).size === perPage);
+      check(`[${orientation} × ${perPage}] boards do not overlap`,
+        spots.every((a, i) => spots.every((b, j) => i === j
+          || a.x + a.width <= b.x + 1e-6 || b.x + b.width <= a.x + 1e-6
+          || a.y + a.height <= b.y + 1e-6 || b.y + b.height <= a.y + 1e-6)));
+      check(`[${orientation} × ${perPage}] boards stay on the sheet`,
+        spots.every((s) => s.x >= -1e-6 && s.y >= -1e-6
+          && s.x + s.width <= page.width + 1e-6 && s.y + s.height <= page.height + 1e-6));
+      check(`[${orientation} × ${perPage}] all boards are the same size`,
+        new Set(spots.map((s) => `${s.width.toFixed(6)}×${s.height.toFixed(6)}`)).size === 1);
+
+      // Orientation must not change how big a board is for the same count.
+      const other = orientation === 'portrait' ? 'landscape' : 'portrait';
+      const mirrored = placementFor(other, 1, 0, perPage);
+      check(`[${perPage} per page] the board is the same size in both orientations`,
+        approx(mirrored.width, spots[0]!.width, 1e-6),
+        `${spots[0]!.width.toFixed(3)} vs ${mirrored.width.toFixed(3)}`);
+    }
+  }
+
+  // Four per sheet: a 2 × 2 block, no overlap, equal gutters.
+  const l = [0, 1, 2, 3].map((i) => placementFor('landscape', 1, i, 4));
   check('landscape fills four distinct quadrants',
     new Set(l.map((s) => `${s.x < A4_LONG / 2 ? 'L' : 'R'}${s.y < A4_SHORT / 2 ? 'T' : 'B'}`)).size === 4);
-  check('landscape boards do not overlap',
-    l.every((a, i) => l.every((b, j) => i === j
-      || a.x + a.width <= b.x + 1e-6 || b.x + b.width <= a.x + 1e-6
-      || a.y + a.height <= b.y + 1e-6 || b.y + b.height <= a.y + 1e-6)));
   check('each landscape board is centred in its quadrant',
     l.every((s, i) => {
       const col = i % 2;
@@ -568,13 +886,19 @@ section('Page geometry (spec §5)');
       return approx(s.x + s.width / 2, col * (A4_LONG / 2) + A4_LONG / 4, 1e-6)
         && approx(s.y + s.height / 2, row * (A4_SHORT / 2) + A4_SHORT / 4, 1e-6);
     }));
-  check('all four landscape boards are the same size',
-    new Set(l.map((s) => `${s.width.toFixed(6)}×${s.height.toFixed(6)}`)).size === 1);
+
+  // Two per sheet split along the sheet's longer axis.
+  check('two per sheet sit side by side on a landscape sheet',
+    approx(placementFor('landscape', 1, 0, 2).y, placementFor('landscape', 1, 1, 2).y, 1e-6)
+    && placementFor('landscape', 1, 1, 2).x > placementFor('landscape', 1, 0, 2).x);
+  check('two per sheet stack on a portrait sheet',
+    approx(placementFor('portrait', 1, 0, 2).x, placementFor('portrait', 1, 1, 2).x, 1e-6)
+    && placementFor('portrait', 1, 1, 2).y > placementFor('portrait', 1, 0, 2).y);
 
   // The folding requirement: fold A4 landscape down the vertical centre line and
   // each A5 half must hold two centred boards.
   for (const aspect of [1, 1.25, 0.8]) {
-    const spots = [0, 1, 2, 3].map((i) => placementFor('landscape', aspect, i));
+    const spots = [0, 1, 2, 3].map((i) => placementFor('landscape', aspect, i, 4));
     const halfWidth = A4_LONG / 2;
     const left = spots.filter((s) => s.x + s.width / 2 < halfWidth);
     const right = spots.filter((s) => s.x + s.width / 2 > halfWidth);
@@ -594,15 +918,17 @@ section('Page geometry (spec §5)');
   }
 
   // Non-square boards must still fit inside the page.
-  const wide = placementFor('portrait', 10 / 8, 0);
+  const wide = placementFor('portrait', 10 / 8, 0, 1);
   check('a 10×8 board fits the portrait page', wide.x >= 0 && wide.x + wide.width <= A4_SHORT + 1e-6);
   check('a 10×8 board keeps its aspect', approx(wide.width / wide.height, 10 / 8, 1e-9));
 
   const fitted = fitIntoSlot(0, 0, 100, 100, 2);
   check('fitIntoSlot letterboxes wide content', approx(fitted.width, 100, 1e-9) && approx(fitted.height, 50, 1e-9));
 
-  check('page counts are right', pageCount(1, 'portrait') === 1 && pageCount(24, 'portrait') === 24
-    && pageCount(4, 'landscape') === 1 && pageCount(24, 'landscape') === 6 && pageCount(0, 'landscape') === 1);
+  check('page counts follow the chosen count per sheet',
+    pageCount(1, 1) === 1 && pageCount(24, 1) === 24
+    && pageCount(4, 4) === 1 && pageCount(24, 4) === 6 && pageCount(0, 4) === 1
+    && pageCount(3, 2) === 2 && pageCount(24, 2) === 12);
 }
 
 /* ------------------------------------------------------------------ */
@@ -664,6 +990,144 @@ section('Cell ink');
     colored.every((c) => board.palette.includes(cellInk(board, c))));
   check('plain cells resolve to the default ink',
     plain.every((c) => cellInk(board, c) === '#111111'));
+}
+
+/* ------------------------------------------------------------------ */
+/* 14. Internationalisation                                             */
+/* ------------------------------------------------------------------ */
+
+section('i18n');
+{
+  const reference = LOCALE_DICTS.en!;
+  const referenceKeys = Object.keys(reference);
+
+  // 1. Every shipped locale carries exactly the reference key set.
+  for (const [code, dict] of Object.entries(LOCALE_DICTS)) {
+    const keys = Object.keys(dict);
+    const missing = referenceKeys.filter((key) => !(key in dict));
+    const extra = keys.filter((key) => !(key in reference));
+    check(`locale ${code} covers every reference key`,
+      missing.length === 0, missing.join(', '));
+    check(`locale ${code} defines no unknown key`,
+      extra.length === 0, extra.join(', '));
+  }
+
+  // 2. No empty strings, and no value that is just the key name.
+  for (const [code, dict] of Object.entries(LOCALE_DICTS)) {
+    const blank = Object.entries(dict)
+      .filter(([key, value]) => value.trim() === '' || value === key)
+      .map(([key]) => key);
+    check(`locale ${code} has no blank or untranslated values`,
+      blank.length === 0, blank.join(', '));
+  }
+
+  // 3. Placeholders must match the reference, so no locale silently drops a
+  //    parameter (which would leave a literal "{total}" on screen).
+  for (const [code, dict] of Object.entries(LOCALE_DICTS)) {
+    const mismatched = referenceKeys.filter((key) => {
+      const a = placeholders(reference[key]!);
+      const b = placeholders(dict[key] ?? '');
+      return a.join(',') !== b.join(',');
+    });
+    check(`locale ${code} keeps the reference placeholders`,
+      mismatched.length === 0, mismatched.join(', '));
+  }
+
+  // 4. Plural forms come in pairs — a lone "_one" is a half-finished key.
+  const ones = referenceKeys.filter((key) => key.endsWith('_one'));
+  check('every plural key has an _other form',
+    ones.every((key) => `${key.slice(0, -4)}_other` in reference),
+    ones.filter((key) => !(`${key.slice(0, -4)}_other` in reference)).join(', '));
+  check('every _other key has a _one form',
+    referenceKeys
+      .filter((key) => key.endsWith('_other'))
+      .every((key) => `${key.slice(0, -6)}_one` in reference));
+
+  // 5. Every literal key the UI asks for resolves to a real string. This is
+  //    what catches a leaked key such as `preview.board` — the failure mode
+  //    that renders the key name itself on screen.
+  const used = collectLiteralKeys(projectRoot());
+  const unresolved = used
+    .filter((key) => !resolves(key, reference))
+    .sort();
+  check('every key used in the UI resolves', unresolved.length === 0, unresolved.join(', '));
+
+  // 6. Dynamically built keys (tier ids, variant values, modes) must all
+  //    have their labels and hints.
+  const dynamicGroups: string[][] = [
+    DIFFICULTY_TIERS.map((tier) => `tier.${tier.id}`),
+    DIFFICULTY_TIERS.map((tier) => `tier.${tier.id}_desc`),
+    VARIANT_CATALOG.map((def) => `variant.${def.category}`),
+    VARIANT_CATALOG.flatMap((def) => def.values.map((value) => `variant.${def.category}_${value}`)),
+    ['mode.screen', 'mode.print'],
+    ['mode.screen_hint', 'mode.print_hint'],
+    ['orientation.portrait', 'orientation.landscape'],
+    ['orientation.portrait_hint', 'orientation.landscape_hint'],
+  ];
+  const missingDynamic = dynamicGroups.flat().filter((key) => !(key in reference));
+  check('every dynamic key family is covered', missingDynamic.length === 0, missingDynamic.join(', '));
+
+  // 7. The registry must actually ship what the resources provide.
+  check('the registry ships English and Chinese',
+    AVAILABLE_LOCALES.includes('en') && AVAILABLE_LOCALES.includes('zh'),
+    AVAILABLE_LOCALES.join(', '));
+  for (const code of AVAILABLE_LOCALES) {
+    check(`locale ${code} has a native name`,
+      Boolean(LOCALE_META[code]?.label), code);
+  }
+
+  // 8. A string nobody asks for is a string nobody will ever read — and it
+  //    is the usual way a removed feature leaves its wording behind.
+  const usage = collectKeyUsage(projectRoot());
+  const dead = referenceKeys.filter((key) => {
+    if (usage.literals.has(key)) return false;
+    if (usage.families.some((family) => key.startsWith(family))) return false;
+    // A plural pair is used through its base key: `t('x', {count})`.
+    const base = key.replace(/_(one|other)$/, '');
+    return !usage.literals.has(base);
+  });
+  check('no locale key is left unused', dead.length === 0, dead.join(', '));
+}
+
+/* ------------------------------------------------------------------ */
+/* 15. Corrupt saved state                                              */
+/* ------------------------------------------------------------------ */
+
+section('Corrupt saved state');
+{
+  const base = sanitizeSetup(undefined);
+  check('an absent setup falls back to a usable default',
+    base.count >= MIN_BATCH && base.count <= MAX_BATCH, `${base.count}`);
+
+  const nan = sanitizeSetup({ ...base, count: Number.NaN });
+  check('NaN batch size falls back to the default', nan.count === base.count, `${nan.count}`);
+  const infinite = sanitizeSetup({ ...base, count: Number.POSITIVE_INFINITY });
+  check('infinite batch size falls back to the default', infinite.count === base.count, `${infinite.count}`);
+  const stringy = sanitizeSetup({ ...base, count: '7' as unknown as number });
+  check('a numeric string is coerced into range', stringy.count === 7, `${stringy.count}`);
+
+  const good = {
+    id: 'r1',
+    boardId: 'b1',
+    tierId: 'intermediate',
+    grid: '5x5',
+    variants: base.variants,
+    durationMs: 4200,
+    mistakes: 2,
+    completedAt: '2026-11-16T00:00:00.000Z',
+  };
+  const cleaned = sanitizeResults([
+    good,
+    { ...good, id: 'bad-duration', durationMs: Number.NaN },
+    { ...good, id: 'bad-variants', variants: undefined },
+    { ...good, id: 'bad-mistakes', mistakes: -1 },
+    'junk',
+    null,
+  ]);
+  check('malformed results are discarded', cleaned.length === 1, `${cleaned.length}`);
+  check('a valid result survives intact', cleaned[0]?.id === 'r1' && cleaned[0]?.durationMs === 4200);
+  check('non-array results become an empty list',
+    sanitizeResults(undefined).length === 0 && sanitizeResults({}).length === 0);
 }
 
 /* ------------------------------------------------------------------ */

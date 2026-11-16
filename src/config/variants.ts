@@ -29,11 +29,11 @@ export interface VariantCategoryDef<T extends string = string> {
 
 /** Ordered value lists — the UI iterates these directly. */
 export const VARIANT_CATALOG: readonly VariantCategoryDef[] = [
-  { category: 'content', values: ['numbers', 'letters', 'symbols'] },
+  { category: 'content', values: ['numbers', 'letters'] },
   { category: 'order', values: ['forward', 'reverse', 'alternating'] },
   { category: 'color', values: ['none', 'mild', 'strong'] },
   { category: 'size', values: ['none', 'mild', 'strong'] },
-  { category: 'layout', values: ['rectangular', 'circular', 'hexagonal', 'scattered'] },
+  { category: 'layout', values: ['rectangular', 'circular', 'hexagonal'] },
   { category: 'density', values: ['full', 'reduced'] },
 ] as const;
 
@@ -61,13 +61,11 @@ export const MIN_SEQUENCE_LENGTH = 3;
 export const MIN_BATCH = 1;
 export const MAX_BATCH = 24;
 
-/** Number of levels that fit on one printed page, by orientation. */
-export const LEVELS_PER_PAGE = {
-  portrait: 1,
-  landscape: 4,
-} as const;
-
-export type Orientation = keyof typeof LEVELS_PER_PAGE;
+/**
+ * Which way the sheet goes into the printer. It says nothing about how many
+ * boards are on it — that is the parent's own choice (see `BoardsPerPage`).
+ */
+export type Orientation = 'portrait' | 'landscape';
 
 export const ORIENTATIONS: readonly Orientation[] = ['portrait', 'landscape'];
 
@@ -89,10 +87,8 @@ const RANKS: Record<string, number> = {
   rectangular: 0,
   circular: 1,
   hexagonal: 2,
-  scattered: 3,
   numbers: 0,
   letters: 1,
-  symbols: 2,
   forward: 0,
   reverse: 1,
   alternating: 2,

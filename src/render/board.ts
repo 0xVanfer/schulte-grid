@@ -1,8 +1,7 @@
 import type { Cell, LevelBoard } from '../core/types';
 import { cellInk } from '../core/generate';
 import { FRAME_STROKE } from '../config/tokens';
-import { framePath } from '../core/layout';
-import { ringHolePath, symbolPath } from './glyphs';
+import { framePath, layoutAspect } from '../core/layout';
 
 /**
  * The single render model.
@@ -25,18 +24,6 @@ export const BOARD_PADDING = 10;
  */
 export const CAP_CENTER_OFFSET = 0.35;
 
-export interface RenderGlyph {
-  path: string;
-  /** Extra path used as an even-odd hole (rings). */
-  hole: string | null;
-  rotation: number;
-  /** Stroked rather than filled. */
-  outline: boolean;
-  /** Uses the even-odd fill rule. */
-  evenOdd: boolean;
-  strokeWidth: number;
-}
-
 export interface RenderCell {
   cell: Cell;
   /** Centre in viewBox units. */
@@ -48,7 +35,6 @@ export interface RenderCell {
   frameStroke: number;
   fontSize: number;
   ink: string;
-  glyph: RenderGlyph | null;
 }
 
 export interface PreparedBoard {
@@ -59,10 +45,9 @@ export interface PreparedBoard {
   cells: RenderCell[];
 }
 
-/** width / height of the board, so non-square grids keep square cells. */
+/** width / height of the board, so each layout keeps the cell shape it intends. */
 export function boardAspect(board: LevelBoard): number {
-  if (board.variants.layout !== 'rectangular') return 1;
-  return board.grid.cols / board.grid.rows;
+  return layoutAspect(board.variants.layout, board.grid);
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -96,21 +81,6 @@ export function prepareBoard(board: LevelBoard): PreparedBoard {
 
     const fontSize = half * 2 * 0.62 * cell.fontScale;
 
-    let glyph: RenderGlyph | null = null;
-    if (cell.glyph) {
-      const r = half * 0.62;
-      const { shape, fill, rotation } = cell.glyph;
-      const evenOdd = fill === 'leftHalf' || shape === 'ring';
-      glyph = {
-        path: symbolPath(shape, r, fill),
-        hole: shape === 'ring' ? ringHolePath(r) : null,
-        rotation,
-        outline: fill === 'outline',
-        evenOdd,
-        strokeWidth: clamp(r * 0.16, 0.8, 3),
-      };
-    }
-
     return {
       cell,
       x,
@@ -121,7 +91,6 @@ export function prepareBoard(board: LevelBoard): PreparedBoard {
       frameStroke,
       fontSize,
       ink: cellInk(board, cell),
-      glyph,
     };
   });
 
@@ -131,13 +100,6 @@ export function prepareBoard(board: LevelBoard): PreparedBoard {
 /* ------------------------------------------------------------------ */
 /* Markup builder (static rendering: PDF pages and print thumbnails)   */
 /* ------------------------------------------------------------------ */
-
-export interface MarkupOptions {
-  /** Emit a `width`/`height` in px alongside the viewBox. */
-  pxWidth?: number;
-  pxHeight?: number;
-  title?: string;
-}
 
 function esc(s: string): string {
   return s
@@ -152,17 +114,14 @@ function esc(s: string): string {
  * nothing else — no title, no instruction, no page furniture — which is what
  * the print specification requires.
  */
-export function boardMarkup(board: LevelBoard, options: MarkupOptions = {}): string {
+export function boardMarkup(board: LevelBoard): string {
   const p = prepareBoard(board);
   const parts: string[] = [];
 
   parts.push(
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${p.width.toFixed(2)} ${p.height.toFixed(2)}"` +
-      (options.pxWidth ? ` width="${Math.round(options.pxWidth)}"` : '') +
-      (options.pxHeight ? ` height="${Math.round(options.pxHeight)}"` : '') +
       ' shape-rendering="geometricPrecision">',
   );
-  if (options.title) parts.push(`<title>${esc(options.title)}</title>`);
   // White page background so interference colours read correctly in print.
   parts.push(`<rect x="0" y="0" width="${p.width.toFixed(2)}" height="${p.height.toFixed(2)}" fill="#ffffff"/>`);
 
@@ -176,19 +135,7 @@ export function boardMarkup(board: LevelBoard, options: MarkupOptions = {}): str
   for (const rc of p.cells) {
     const c = rc.cell;
     if (c.step === 0) continue;
-    if (rc.glyph) {
-      const g = rc.glyph;
-      // Colour interference applies to vector glyphs too, so `ink` is used for
-      // both the fill and the outline rather than forcing a single colour.
-      const fill = g.outline ? 'none' : rc.ink;
-      const stroke = g.outline ? rc.ink : 'none';
-      const hole = g.hole ? ` ${g.hole}` : '';
-      parts.push(
-        `<path d="${g.path}${hole}" transform="translate(${rc.x.toFixed(2)} ${rc.y.toFixed(2)})` +
-          `${g.rotation ? ` rotate(${g.rotation})` : ''}" fill="${fill}" stroke="${stroke}"` +
-          ` stroke-width="${g.strokeWidth.toFixed(2)}" fill-rule="${g.evenOdd ? 'evenodd' : 'nonzero'}"/>`,
-      );
-    } else if (c.label) {
+    if (c.label) {
       // Baseline is computed rather than relying on `dominant-baseline`, which
       // svg2pdf ignores. Helvetica's cap height is ~0.717em, so this centres the
       // glyph on the cell centre to within a fraction of a pixel.

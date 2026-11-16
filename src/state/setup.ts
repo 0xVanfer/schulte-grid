@@ -1,10 +1,6 @@
-import type {
-  FeedbackMode,
-  GridSpec,
-  HintMode,
-  VariantSelection,
-} from '../core/types';
+import type { GridSpec, VariantSelection } from '../core/types';
 import type { Orientation } from '../config/variants';
+import type { BoardsPerPage } from '../pdf/geometry';
 import { DEFAULT_TIER_ID, getTier, hasTier } from '../config/tiers';
 import {
   DEFAULT_SELECTION,
@@ -20,7 +16,15 @@ import {
  * It is plain data so it can be persisted verbatim (see `state/storage.ts`).
  */
 
-export type OutputMode = 'screen' | 'print' | 'both';
+/**
+ * What the parent wants out of this batch.
+ *
+ * Two separate jobs, not one job with a "both" checkbox: playing is a single
+ * board on screen, printing is a stack of pages. Mixing them in one mode made
+ * the controls ambiguous — how many boards? which page layout? — so each mode
+ * now asks only what it needs.
+ */
+export type OutputMode = 'screen' | 'print';
 
 export interface SetupState {
   tierId: string;
@@ -30,18 +34,29 @@ export interface SetupState {
   count: number;
   mode: OutputMode;
   orientation: Orientation;
+  /** How many grids share one printed sheet. */
+  boardsPerPage: BoardsPerPage;
   /** Empty string means "randomise every time". */
   seed: string;
-  hint: HintMode;
-  feedback: FeedbackMode;
 }
 
 export function setupGrid(setup: SetupState): GridSpec {
   return { rows: setup.gridRows, cols: setup.gridCols };
 }
 
-export const DEFAULT_HINT: HintMode = 'subtle';
-export const DEFAULT_FEEDBACK: FeedbackMode = 'gentle';
+/**
+ * The variants a mode actually produces.
+ *
+ * Printing is a sheet of paper: there is nobody standing at it to be told a
+ * different order, so a printed board is always solved in ascending order. The
+ * order setting therefore belongs to screen practice only — and this function
+ * is where that rule is enforced, so the board and the preview can never
+ * disagree about it.
+ */
+export function variantsForMode(setup: SetupState): VariantSelection {
+  if (setup.mode === 'print') return { ...setup.variants, order: 'forward' };
+  return setup.variants;
+}
 
 export function defaultSetup(): SetupState {
   const tier = getTier(DEFAULT_TIER_ID);
@@ -51,11 +66,10 @@ export function defaultSetup(): SetupState {
     gridCols: tier.defaultGrid.cols,
     variants: defaultSelectionFor(tier),
     count: 8,
-    mode: 'both',
+    mode: 'screen',
     orientation: 'landscape',
+    boardsPerPage: 4,
     seed: '',
-    hint: DEFAULT_HINT,
-    feedback: DEFAULT_FEEDBACK,
   };
 }
 
@@ -85,18 +99,23 @@ export function sanitizeSetup(input: Partial<SetupState> | undefined): SetupStat
   if (!input) return base;
 
   const tierId = hasTier(input.tierId as string) ? (input.tierId as string) : base.tierId;
+  const count = Number(input.count);
   const next: SetupState = {
     ...base,
     tierId,
     gridRows: input.gridRows ?? base.gridRows,
     gridCols: input.gridCols ?? base.gridCols,
     variants: input.variants ? { ...DEFAULT_SELECTION, ...input.variants } : base.variants,
-    count: input.count ?? base.count,
-    mode: input.mode ?? base.mode,
+    // A stale save may contain NaN, Infinity or a non-numeric value. Passing
+    // that through would generate zero boards and leave an empty panel.
+    count: Number.isFinite(count) ? count : base.count,
+    mode: input.mode === 'print' ? 'print' : 'screen',
     orientation: input.orientation === 'portrait' ? 'portrait' : 'landscape',
+    boardsPerPage:
+      input.boardsPerPage === 1 || input.boardsPerPage === 2 || input.boardsPerPage === 4
+        ? input.boardsPerPage
+        : base.boardsPerPage,
     seed: typeof input.seed === 'string' ? input.seed : '',
-    hint: input.hint ?? base.hint,
-    feedback: input.feedback ?? base.feedback,
   };
 
   // Tier first (it may replace the grid and clamp variants), then clamp the

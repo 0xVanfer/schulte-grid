@@ -25,13 +25,12 @@ const ALL_INTERFERENCE: InterferenceLevel[] = ['none', 'mild', 'strong'];
 const MILD_INTERFERENCE: InterferenceLevel[] = ['none', 'mild'];
 const NO_INTERFERENCE: InterferenceLevel[] = ['none'];
 
-const ALL_CONTENTS: ContentType[] = ['numbers', 'letters', 'symbols'];
-const BASIC_CONTENTS: ContentType[] = ['numbers', 'letters'];
+const ALL_CONTENTS: ContentType[] = ['numbers', 'letters'];
 
 const ALL_ORDERS: OrderMode[] = ['forward', 'reverse', 'alternating'];
 const BASIC_ORDERS: OrderMode[] = ['forward', 'reverse'];
 
-const ALL_LAYOUTS: LayoutShape[] = ['rectangular', 'circular', 'hexagonal', 'scattered'];
+const ALL_LAYOUTS: LayoutShape[] = ['rectangular', 'circular', 'hexagonal'];
 const BASIC_LAYOUTS: LayoutShape[] = ['rectangular', 'circular'];
 
 const BOTH_DENSITIES: DensityMode[] = ['full', 'reduced'];
@@ -49,7 +48,7 @@ export const DIFFICULTY_TIERS: readonly DifficultyTier[] = [
     gridOptions: squares([2, 3]),
     reducedFillRatio: 0.5,
     constraints: {
-      contents: BASIC_CONTENTS,
+      contents: ALL_CONTENTS,
       orders: ['forward'],
       colorLevels: NO_INTERFERENCE,
       sizeLevels: NO_INTERFERENCE,
@@ -65,7 +64,7 @@ export const DIFFICULTY_TIERS: readonly DifficultyTier[] = [
     gridOptions: squares([3, 4]),
     reducedFillRatio: 0.6,
     constraints: {
-      contents: BASIC_CONTENTS,
+      contents: ALL_CONTENTS,
       orders: BASIC_ORDERS,
       colorLevels: MILD_INTERFERENCE,
       sizeLevels: MILD_INTERFERENCE,

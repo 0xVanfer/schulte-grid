@@ -10,8 +10,8 @@
 /* Variant vocabulary                                                  */
 /* ------------------------------------------------------------------ */
 
-/** What glyphs fill the cells. */
-export type ContentType = 'numbers' | 'letters' | 'symbols';
+/** What fills the cells. */
+export type ContentType = 'numbers' | 'letters';
 
 /** The order in which the player must find cells. */
 export type OrderMode = 'forward' | 'reverse' | 'alternating';
@@ -23,18 +23,14 @@ export type OrderMode = 'forward' | 'reverse' | 'alternating';
 export type InterferenceLevel = 'none' | 'mild' | 'strong';
 
 /** Board geometry family. `rectangular` covers both square and non-square. */
-export type LayoutShape = 'rectangular' | 'circular' | 'hexagonal' | 'scattered';
+export type LayoutShape = 'rectangular' | 'circular' | 'hexagonal';
 
 /** Full grid (every cell numbered) vs. reduced (only some cells numbered). */
 export type DensityMode = 'full' | 'reduced';
 
-/** How the next target is communicated to the player. */
-export type HintMode = 'off' | 'subtle' | 'explicit';
-
-/** What the player gets for a wrong tap. */
-export type FeedbackMode = 'off' | 'gentle' | 'strict';
-
-/** A complete, composable set of variant choices. One value per category. */
+/**
+ * A complete, composable set of variant choices. One value per category.
+ */
 export interface VariantSelection {
   content: ContentType;
   order: OrderMode;
@@ -100,8 +96,6 @@ export interface Cell {
   step: number;
   /** Text token, or `null` for blank filler cells. */
   label: string | null;
-  /** Vector glyph for `content === 'symbols'`; drawn as paths, never as font text. */
-  glyph: GlyphSpec | null;
   /** Centre point, normalised. */
   cx: number;
   cy: number;
@@ -114,15 +108,6 @@ export interface Cell {
   fontScale: number;
   /** Index into `board.palette`, or `-1` for plain ink. */
   colorIndex: number;
-}
-
-export interface GlyphSpec {
-  /** Procedural shape identity. */
-  shape: SymbolShape;
-  /** Fill treatment. */
-  fill: SymbolFill;
-  /** Rotation in degrees. */
-  rotation: number;
 }
 
 export interface LevelBoard {
@@ -142,27 +127,5 @@ export interface LevelBoard {
   usesColor: boolean;
   cells: Cell[];
 }
-
-/* ------------------------------------------------------------------ */
-/* Procedural symbol vocabulary                                        */
-/* ------------------------------------------------------------------ */
-
-export type SymbolShape =
-  | 'circle'
-  | 'ring'
-  | 'square'
-  | 'diamond'
-  | 'triangle'
-  | 'triangleDown'
-  | 'pentagon'
-  | 'hexagon'
-  | 'heptagon'
-  | 'octagon'
-  | 'star5'
-  | 'star6'
-  | 'cross'
-  | 'plus';
-
-export type SymbolFill = 'solid' | 'outline' | 'leftHalf';
 
 export type { GridSpec as Grid };

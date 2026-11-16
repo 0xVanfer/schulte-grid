@@ -13,33 +13,41 @@ import {
   sequenceLengthFor,
 } from '../config/variants';
 import { setupGrid } from '../state/setup';
+import { BOARDS_PER_PAGE_OPTIONS } from '../pdf/geometry';
 import { useT } from '../i18n';
-import { Choice, Field, Section } from './ui';
+import { Choice, ChoiceRow, Group, radioGroupKeyDown } from './ui';
 
 /**
- * The selection flow (spec §3.1): tier → variants → quantity → output.
+ * The selection flow (spec §3.1): tier → variations → output.
  *
  * Every control is rendered from the tier's declared options, so a tier that
  * forbids colour interference simply never offers it — there is no per-variant
  * branching in this component.
+ *
+ * This panel is pure configuration. It never produces anything itself: the
+ * boards on the other side of the screen are derived from these settings live,
+ * so there is no "generate" button — the parent's next move is to play or to
+ * print the boards that are already there.
+ *
+ * The layout is built for a wide screen: each group is one heading plus one
+ * row of controls, labels sit inline beside their control instead of on a
+ * line of their own, and the explanation of a group is a single line under it.
+ * The result is a panel that fits on one screen without scrolling.
  */
 
-const OUTPUT_MODES: OutputMode[] = ['screen', 'print', 'both'];
+const OUTPUT_MODES: OutputMode[] = ['screen', 'print'];
 
 export function SetupPanel({
   setup,
   onChange,
   onTierChange,
-  onGenerate,
-  canPlay,
   canPrint,
 }: {
   setup: SetupState;
   onChange: (next: SetupState) => void;
   /** Tier switches go through `applyTier` so legal choices survive the change. */
   onTierChange: (tierId: string) => void;
-  onGenerate: () => void;
-  canPlay: boolean;
+  /** True when the batch will be printed, so the count matters. */
   canPrint: boolean;
 }) {
   const { t } = useT();
@@ -68,44 +76,77 @@ export function SetupPanel({
     return map;
   }, [tier]);
 
+  const sortedTiers = [...DIFFICULTY_TIERS].sort((a, b) => a.sortIndex - b.sortIndex);
+
   return (
     <div className="setup">
-      <Section step={1} title={t('setup.step_tier')} hint={t('setup.step_tier_hint')}>
-        <div className="tier-grid" role="radiogroup" aria-label={t('setup.step_tier')}>
-          {[...DIFFICULTY_TIERS]
-            .sort((a, b) => a.sortIndex - b.sortIndex)
-            .map((option) => {
-              const selected = option.id === tier.id;
-              return (
-                <button
-                  key={option.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={selected}
-                  className={`tier-card${selected ? ' is-selected' : ''}`}
-                  onClick={() => onTierChange(option.id)}
-                >
-                  <span className="tier-card__name">{t(`tier.${option.id}`)}</span>
-                  <span className="tier-card__desc muted">{t(`tier.${option.id}_desc`)}</span>
-                  <span className="tier-card__meta muted">
-                    {option.gridOptions.map((g) => formatGrid(g)).join(' · ')}
-                  </span>
-                </button>
-              );
-            })}
-        </div>
-      </Section>
+      <h2 className="setup__heading">
+        {canPrint ? t('setup.heading_print') : t('setup.heading_screen')}
+      </h2>
 
-      <Section step={2} title={t('setup.step_variants')} hint={t('setup.step_variants_hint')}>
-        <div className="variant-grid">
+      <Group step={1} title={t('setup.step_tier')}>
+        <div
+          className="tier-row"
+          role="radiogroup"
+          aria-label={t('setup.step_tier')}
+          onKeyDown={radioGroupKeyDown}
+        >
+          {sortedTiers.map((option) => {
+            const selected = option.id === tier.id;
+            return (
+              <button
+                key={option.id}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                tabIndex={selected ? 0 : -1}
+                className={`tier-chip${selected ? ' is-selected' : ''}`}
+                onClick={() => onTierChange(option.id)}
+              >
+                {t(`tier.${option.id}`)}
+              </button>
+            );
+          })}
+        </div>
+
+        <ChoiceRow label={t('setup.step_grid')}>
+          <Choice
+            name={t('setup.step_grid')}
+            value={gridKey(grid)}
+            options={tier.gridOptions.map((option) => ({
+              value: gridKey(option),
+              label: formatGrid(option),
+            }))}
+            onChange={(value) => {
+              const [rows, cols] = value.split('x').map(Number);
+              if (rows && cols) setGrid(rows, cols);
+            }}
+            columns={Math.min(tier.gridOptions.length, 6)}
+          />
+        </ChoiceRow>
+
+        <p className="group__note muted">
+          {t('setup.tier_summary', {
+            description: t(`tier.${tier.id}_desc`),
+            cells: cellCount(grid),
+            targets,
+          })}
+        </p>
+      </Group>
+
+      <Group step={2} title={t('setup.step_variants')}>
+        <div className="variant-list">
           {CATEGORY_ORDER.map((category) => {
             const def = VARIANT_CATALOG.find((c) => c.category === category);
             const values = variantOptions.get(category) ?? [];
             if (!def || values.length === 0) return null;
 
+            // The solve order is not a shared variation — it belongs to screen
+            // practice, and lives in that group's own block below.
+            if (category === 'order') return null;
+
             return (
-              <div className="variant-row" key={category}>
-                <h3 className="variant-row__title">{t(`variant.${category}`)}</h3>
+              <ChoiceRow key={category} label={t(`variant.${category}`)}>
                 <Choice
                   name={t(`variant.${category}`)}
                   value={setup.variants[category]}
@@ -115,144 +156,123 @@ export function SetupPanel({
                   }))}
                   onChange={(value) => setVariant(category, value)}
                 />
-              </div>
+              </ChoiceRow>
             );
           })}
         </div>
-      </Section>
+        <p className="group__note muted">{t('setup.step_variants_hint')}</p>
+      </Group>
 
-      <Section title={t('setup.step_grid')} hint={t('setup.step_grid_hint')}>
-        <Choice
-          name={t('setup.step_grid')}
-          value={gridKey(grid)}
-          options={tier.gridOptions.map((option) => ({
-            value: gridKey(option),
-            label: formatGrid(option),
-          }))}
-          onChange={(value) => {
-            const [rows, cols] = value.split('x').map(Number);
-            if (rows && cols) setGrid(rows, cols);
-          }}
-          columns={Math.min(tier.gridOptions.length, 6)}
-        />
-        <p className="muted setup__targets">
-          {t('setup.targets', { cells: cellCount(grid), targets })}
-        </p>
-      </Section>
-
-      <Section step={3} title={t('setup.step_batch')} hint={t('setup.batch_hint', { max: MAX_BATCH })}>
-        <div className="stepper">
-          <input
-            id="batch-count"
-            type="range"
-            aria-label={t('setup.step_batch')}
-            min={MIN_BATCH}
-            max={MAX_BATCH}
-            step={1}
-            value={setup.count}
-            onChange={(e) => onChange({ ...setup, count: Number(e.target.value) })}
-          />
-          <output className="stepper__value" htmlFor="batch-count">
-            {setup.count}
-          </output>
-        </div>
-
-        <Field
-          label={`${t('setup.seed_label')} (${t('common.optional').toLowerCase()})`}
-          hint={t('setup.seed_hint')}
-          htmlFor="seed-input"
-        >
-          <div className="seed-row">
-            <input
-              id="seed-input"
-              type="text"
-              value={setup.seed}
-              placeholder={t('setup.seed_placeholder')}
-              onChange={(e) => onChange({ ...setup, seed: e.target.value })}
-            />
-            {setup.seed ? (
-              <button type="button" className="btn btn--ghost" onClick={() => onChange({ ...setup, seed: '' })}>
-                {t('setup.seed_clear')}
-              </button>
-            ) : null}
-          </div>
-        </Field>
-      </Section>
-
-      <Section step={4} title={t('setup.step_output')}>
+      <Group step={3} title={t('setup.step_output')}>
         <Choice
           name={t('setup.step_output')}
           value={setup.mode}
           options={OUTPUT_MODES.map((mode) => ({
             value: mode,
             label: t(`mode.${mode}`),
-            hint: t(`mode.${mode}_hint`),
           }))}
           onChange={(mode) => onChange({ ...setup, mode: mode as OutputMode })}
         />
+        <p className="group__note muted">{t(`mode.${setup.mode}_hint`)}</p>
+      </Group>
 
-        {setup.mode !== 'screen' ? (
-          <div className="sub-block">
-            <h3 className="variant-row__title">{t('orientation.label')}</h3>
+      {canPrint ? (
+        <Group title={t('setup.group_print')}>
+          <ChoiceRow label={t('setup.count')}>
+            <div className="stepper">
+              <input
+                id="batch-count"
+                type="range"
+                aria-label={t('setup.count')}
+                min={MIN_BATCH}
+                max={MAX_BATCH}
+                step={1}
+                value={setup.count}
+                onChange={(e) => onChange({ ...setup, count: Number(e.target.value) })}
+              />
+              <output className="stepper__value" htmlFor="batch-count">
+                {setup.count}
+              </output>
+            </div>
+          </ChoiceRow>
+          <p className="group__note muted">{t('setup.batch_hint', { max: MAX_BATCH })}</p>
+
+          <ChoiceRow label={t('setup.per_page')}>
+            <Choice
+              name={t('setup.per_page')}
+              value={setup.boardsPerPage}
+              options={BOARDS_PER_PAGE_OPTIONS.map((perPage) => ({
+                value: perPage,
+                label: t('setup.per_page_option', { count: perPage }),
+              }))}
+              onChange={(perPage) => onChange({ ...setup, boardsPerPage: perPage })}
+              columns={3}
+            />
+          </ChoiceRow>
+          <p className="group__note muted">{t('setup.per_page_hint')}</p>
+
+          <ChoiceRow label={t('orientation.label')}>
             <Choice
               name={t('orientation.label')}
               value={setup.orientation}
               options={ORIENTATIONS.map((orientation) => ({
                 value: orientation,
                 label: t(`orientation.${orientation}`),
-                hint: t(`orientation.${orientation}_hint`),
               }))}
               onChange={(orientation) => onChange({ ...setup, orientation })}
               columns={2}
             />
-          </div>
-        ) : null}
+          </ChoiceRow>
+          <p className="group__note muted">{t(`orientation.${setup.orientation}_hint`)}</p>
+        </Group>
+      ) : (
+        <Group title={t('setup.group_screen')}>
+          <ChoiceRow label={t('variant.order')}>
+            <Choice
+              name={t('variant.order')}
+              value={setup.variants.order}
+              options={(variantOptions.get('order') ?? []).map((value) => ({
+                value,
+                label: t(`variant.order_${value}`),
+              }))}
+              onChange={(value) => setVariant('order', value)}
+            />
+          </ChoiceRow>
+          <p className="group__note muted">{t(`setup.order_hint_${setup.variants.order}`)}</p>
+        </Group>
+      )}
 
-        {setup.mode !== 'print' ? (
-          <div className="sub-block">
-            <h3 className="variant-row__title">{t('play.hint_mode')} / {t('play.feedback_mode')}</h3>
-            <div className="sub-block__row">
-              <Choice
-                name={t('play.hint_mode')}
-                value={setup.hint}
-                options={(['off', 'subtle', 'explicit'] as const).map((hint) => ({
-                  value: hint,
-                  label: t(`play.hint_${hint}`),
-                }))}
-                onChange={(hint) => onChange({ ...setup, hint })}
-              />
-              <Choice
-                name={t('play.feedback_mode')}
-                value={setup.feedback}
-                options={(['off', 'gentle', 'strict'] as const).map((feedback) => ({
-                  value: feedback,
-                  label: t(`play.feedback_${feedback}`),
-                }))}
-                onChange={(feedback) => onChange({ ...setup, feedback })}
-              />
-            </div>
-          </div>
+      <div className="seed-row">
+        <label className="seed-row__label" htmlFor="seed-input">
+          {t('setup.seed_label_optional')}
+        </label>
+        <input
+          id="seed-input"
+          type="text"
+          value={setup.seed}
+          placeholder={t('setup.seed_placeholder')}
+          title={t('setup.seed_hint')}
+          onChange={(e) => onChange({ ...setup, seed: e.target.value })}
+        />
+        {setup.seed ? (
+          <button
+            type="button"
+            className="btn btn--ghost"
+            onClick={() => onChange({ ...setup, seed: '' })}
+          >
+            {t('setup.seed_clear')}
+          </button>
         ) : null}
-      </Section>
-
-      <div className="setup__actions">
-        <button
-          type="button"
-          className="btn btn--primary"
-          onClick={onGenerate}
-          disabled={!canPlay && !canPrint}
-        >
-          {t('setup.generate')}
-        </button>
-        <span className="muted">
-          {t('setup.summary', {
-            count: setup.count,
-            tier: t(`tier.${tier.id}`),
-            grid: formatGrid(grid),
-            targets,
-          })}
-        </span>
       </div>
+
+      <p className="setup__summary muted">
+        {t('setup.summary', {
+          count: canPrint ? setup.count : 1,
+          tier: t(`tier.${tier.id}`),
+          grid: formatGrid(grid),
+          targets,
+        })}
+      </p>
     </div>
   );
 }

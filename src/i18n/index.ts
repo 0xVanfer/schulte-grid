@@ -1,5 +1,11 @@
 import { useSyncExternalStore } from 'react';
-import { en, type MessageKey, type Messages } from './locales/en';
+import type { MessageKey } from './locales/en';
+import {
+  AVAILABLE_LOCALES as REGISTRY_LOCALES,
+  DEFAULT_LOCALE as REGISTRY_DEFAULT,
+  LOCALE_META,
+  RESOURCES,
+} from './registry';
 
 /**
  * Minimal i18n runtime.
@@ -11,39 +17,42 @@ import { en, type MessageKey, type Messages } from './locales/en';
  *    scaffolding is correct for RTL locales even before any are shipped.
  *
  * To add a locale: drop `locales/<code>.ts` exporting a `Messages`-shaped
- * object, add an entry to `RESOURCES` and `LOCALE_META`. Nothing else changes.
+ * object and register it in `registry.ts`. Nothing else changes.
  */
 
-export const DEFAULT_LOCALE = 'en';
-
-const RESOURCES: Record<string, Messages> = {
-  en,
-};
+export const DEFAULT_LOCALE = REGISTRY_DEFAULT;
 
 /** Preference key, so a chosen language survives a reload. */
 const LOCALE_KEY = 'schulte-grid:locale';
 
-interface LocaleMeta {
-  /** Name written in the language itself. */
-  label: string;
-  dir: 'ltr' | 'rtl';
+/**
+ * Pick a locale from the browser's own preference list.
+ *
+ * A regional variant falls back to its base language (`zh-CN` → `zh`): a
+ * reader who asks for simplified Chinese is served simplified Chinese, and a
+ * reader who asks for something we do not ship gets the reference locale.
+ */
+function detectLocale(): string {
+  if (typeof navigator === 'undefined') return DEFAULT_LOCALE;
+  const wanted = navigator.languages?.length ? navigator.languages : [navigator.language];
+  for (const raw of wanted) {
+    if (!raw) continue;
+    const tag = raw.toLowerCase();
+    if (RESOURCES[tag]) return tag;
+    const base = tag.split('-')[0];
+    if (RESOURCES[base]) return base;
+  }
+  return DEFAULT_LOCALE;
 }
-
-const LOCALE_META: Record<string, LocaleMeta> = {
-  en: { label: 'English', dir: 'ltr' },
-  // Future examples — uncomment and provide the resource file to enable:
-  // zh: { label: '中文', dir: 'ltr' },
-  // ar: { label: 'العربية', dir: 'rtl' },
-  // he: { label: 'עברית', dir: 'rtl' },
-};
 
 function storedLocale(): string {
   try {
     const saved = window.localStorage.getItem(LOCALE_KEY);
-    return saved && RESOURCES[saved] ? saved : DEFAULT_LOCALE;
+    if (saved && RESOURCES[saved]) return saved;
   } catch {
-    return DEFAULT_LOCALE;
+    /* storage unavailable; fall through to detection */
   }
+  return detectLocale();
 }
 
 let currentLocale = DEFAULT_LOCALE;
@@ -63,12 +72,10 @@ function getSnapshot(): string {
 }
 
 /** Adopt a locale, persist it, and apply document language/direction. */
-export function applyLocale(locale: string): void {
+function applyLocale(locale: string): void {
   const next = RESOURCES[locale] ? locale : DEFAULT_LOCALE;
-  if (document.documentElement.lang !== next) {
-    document.documentElement.lang = next;
-    document.documentElement.dir = textDirection(next);
-  }
+  document.documentElement.lang = next;
+  document.documentElement.dir = textDirection(next);
   try {
     window.localStorage.setItem(LOCALE_KEY, next);
   } catch {
@@ -89,21 +96,29 @@ export function initLocale(): void {
   applyLocale(currentLocale);
 }
 
-export const AVAILABLE_LOCALES: readonly string[] = Object.keys(RESOURCES);
+export const AVAILABLE_LOCALES: readonly string[] = REGISTRY_LOCALES;
+
+export interface LocaleOption {
+  code: string;
+  /** Name written in the language itself — never translated. */
+  label: string;
+  dir: 'ltr' | 'rtl';
+}
+
+/** Every shipped locale, in the order the picker should list them. */
+export function availableLocales(): LocaleOption[] {
+  return AVAILABLE_LOCALES.map((code) => ({
+    code,
+    label: LOCALE_META[code]?.label ?? code,
+    dir: LOCALE_META[code]?.dir ?? 'ltr',
+  }));
+}
 
 export type { MessageKey };
 
 export interface TranslateParams {
   count?: number;
   [key: string]: string | number | undefined;
-}
-
-export function getLocale(): string {
-  return currentLocale;
-}
-
-export function localeLabel(locale: string): string {
-  return LOCALE_META[locale]?.label ?? locale;
 }
 
 export function textDirection(locale: string = currentLocale): 'ltr' | 'rtl' {
@@ -119,16 +134,6 @@ export function formatNumber(value: number, locale = currentLocale): string {
     return new Intl.NumberFormat(locale).format(value);
   } catch {
     return String(value);
-  }
-}
-
-export function formatDateTime(iso: string, locale = currentLocale): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  try {
-    return new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(d);
-  } catch {
-    return d.toISOString();
   }
 }
 
@@ -150,29 +155,58 @@ function lookup(locale: string, key: string): string | undefined {
   return dict?.[key];
 }
 
-function interpolate(template: string, params: TranslateParams | undefined): string {
+function interpolate(
+  template: string,
+  params: TranslateParams | undefined,
+  locale: string,
+): string {
   if (!params) return template;
   return template.replace(/\{(\w+)\}/g, (match, name: string) => {
     const v = params[name];
-    return v === undefined ? match : String(v);
+    if (v === undefined) return match;
+    // Numbers go through `Intl` too, so a locale that groups or reorders digits
+    // gets its own convention rather than a bare `String(number)`.
+    return typeof v === 'number' ? formatNumber(v, locale) : String(v);
   });
+}
+
+/**
+ * Plural category for a count, per CLDR.
+ *
+ * `Intl.PluralRules` is the only honest answer: English needs `one`/`other`,
+ * Chinese needs `other` for every number, and Arabic has six categories. A
+ * hardcoded `count === 1` would silently pick the wrong form in both of the
+ * non-English cases.
+ */
+const pluralRulesCache = new Map<string, Intl.PluralRules>();
+
+function pluralCategory(locale: string, count: number): string {
+  try {
+    let rules = pluralRulesCache.get(locale);
+    if (!rules) {
+      rules = new Intl.PluralRules(locale);
+      pluralRulesCache.set(locale, rules);
+    }
+    return rules.select(count);
+  } catch {
+    return count === 1 ? 'one' : 'other';
+  }
 }
 
 /**
  * Translate `key` for the active locale.
  *
  * Pluralisation follows the i18next convention: when `count` is supplied,
- * `<key>_one` is preferred over `<key>_other`, which is preferred over `<key>`.
- * `#` inside the template is replaced by the formatted count.
+ * `<key>_<category>` is preferred over `<key>_other`, which is preferred over
+ * `<key>`. `#` inside the template is replaced by the formatted count.
  */
 export function translate(key: MessageKey | string, params?: TranslateParams): string {
   const locale = currentLocale;
 
   let template: string | undefined;
   if (params && typeof params.count === 'number') {
-    const suffix = params.count === 1 ? 'one' : 'other';
     template =
-      lookup(locale, `${key}_${suffix}`) ??
+      lookup(locale, `${key}_${pluralCategory(locale, params.count)}`) ??
       lookup(locale, `${key}_other`) ??
       lookup(locale, key);
   } else {
@@ -191,7 +225,7 @@ export function translate(key: MessageKey | string, params?: TranslateParams): s
     ? template.replace(/#/g, formatNumber(params.count, locale))
     : template;
 
-  return interpolate(withCount, params);
+  return interpolate(withCount, params, locale);
 }
 
 /** Bound translator plus formatters for the active locale. */
@@ -202,7 +236,6 @@ export function useI18n() {
     dir: textDirection(locale),
     t: (key: MessageKey | string, params?: TranslateParams) => translate(key, params),
     formatNumber: (v: number) => formatNumber(v, locale),
-    formatDateTime: (iso: string) => formatDateTime(iso, locale),
   };
 }
 

@@ -1,4 +1,6 @@
 import type { VariantSelection } from '../core/types';
+import { DEFAULT_TIER_ID, getTier, hasTier } from '../config/tiers';
+import { normalizeSelection } from '../config/variants';
 import type { SetupState } from './setup';
 
 /**
@@ -35,6 +37,37 @@ const MAX_RESULTS = 100;
 
 let memoryFallback: StoredState | null = null;
 
+/**
+ * A saved result is untrusted input: it may come from an older build or a
+ * hand-edited localStorage entry. Anything that would crash the history panel —
+ * a missing variant set, a non-numeric duration — is dropped here instead.
+ */
+export function sanitizeResults(input: unknown): ResultEntry[] {
+  if (!Array.isArray(input)) return [];
+  const out: ResultEntry[] = [];
+  for (const raw of input) {
+    if (!raw || typeof raw !== 'object') continue;
+    const r = raw as Partial<ResultEntry>;
+    if (
+      typeof r.id !== 'string'
+      || typeof r.boardId !== 'string'
+      || typeof r.tierId !== 'string'
+      || typeof r.grid !== 'string'
+      || !r.variants || typeof r.variants !== 'object'
+      || !Number.isFinite(r.durationMs) || (r.durationMs as number) < 0
+      || !Number.isFinite(r.mistakes) || (r.mistakes as number) < 0
+      || typeof r.completedAt !== 'string'
+    ) continue;
+    const tier = hasTier(r.tierId) ? getTier(r.tierId) : getTier(DEFAULT_TIER_ID);
+    out.push({
+      ...(r as ResultEntry),
+      variants: normalizeSelection(tier, r.variants),
+      mistakes: Math.floor(r.mistakes as number),
+    });
+  }
+  return out.slice(0, MAX_RESULTS);
+}
+
 function canUseStorage(): boolean {
   try {
     const k = '__schulte_probe__';
@@ -54,7 +87,7 @@ export function loadState(): StoredState {
     if (!raw) return { ...EMPTY };
     const parsed = JSON.parse(raw) as StoredState;
     return {
-      results: Array.isArray(parsed.results) ? parsed.results : [],
+      results: sanitizeResults(parsed.results),
       lastSetup: parsed.lastSetup,
     };
   } catch {
@@ -73,6 +106,9 @@ export function saveState(state: StoredState): void {
   }
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(trimmed));
+    // A previous write may have failed; once storage works again, the stale
+    // in-memory copy must not shadow what was just saved.
+    memoryFallback = null;
   } catch {
     memoryFallback = trimmed;
   }

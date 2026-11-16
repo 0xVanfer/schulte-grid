@@ -2,8 +2,8 @@ import { jsPDF } from 'jspdf';
 import 'svg2pdf.js';
 import type { LevelBoard } from '../core/types';
 import { boardAspect, boardMarkup } from '../render/board';
-import { LEVELS_PER_PAGE, type Orientation } from '../config/variants';
-import { pageGeometry, placementFor } from './geometry';
+import type { Orientation } from '../config/variants';
+import { pageGeometry, placementFor, type BoardsPerPage } from './geometry';
 
 /**
  * Print export (spec §3.4, §5).
@@ -13,8 +13,10 @@ import { pageGeometry, placementFor } from './geometry';
  *  - pages contain **only** the grid: no titles, instructions, branding, page
  *    numbers or decorative elements;
  *  - the grid is centred on the page;
- *  - A4 portrait fits one board per page;
- *  - A4 landscape fits a 2 × 2 block, which is exactly what produces two centred
+ *  - how many grids share a sheet (1, 2 or 4) is the parent's choice and is
+ *    independent of the page orientation — the same count gives the same board
+ *    size on a portrait and a landscape sheet;
+ *  - four per sheet is a 2 × 2 block, which is exactly what produces two centred
  *    boards per A5 half once the sheet is folded once;
  *  - the same seed produces the same layout on every run.
  *
@@ -25,15 +27,17 @@ import { pageGeometry, placementFor } from './geometry';
 export {
   A4_LONG,
   A4_SHORT,
+  BOARDS_PER_PAGE_OPTIONS,
   PORTRAIT_MARGIN,
-  QUADRANT_INSET,
+  SLOT_INSET,
   fitIntoSlot,
+  pageArrangement,
   pageCount,
   pageGeometry,
   placementFor,
   placements,
 } from './geometry';
-export type { Orientation, PageGeometry, Placement } from './geometry';
+export type { BoardsPerPage, Orientation, PageGeometry, Placement } from './geometry';
 
 /** Off-screen host so each SVG has a layout box while jsPDF measures it. */
 function stagingHost(): HTMLDivElement {
@@ -69,6 +73,8 @@ function svgFromMarkup(markup: string, pxSize: number): SVGElement {
 export interface ExportOptions {
   boards: LevelBoard[];
   orientation: Orientation;
+  /** How many grids share one sheet. */
+  perPage: BoardsPerPage;
   filename: string;
   /** Called after each board so the UI can show progress on large batches. */
   onProgress?: (done: number, total: number) => void;
@@ -76,7 +82,7 @@ export interface ExportOptions {
 
 /** Render the batch to PDF and trigger a download. */
 export async function exportBoardsPdf(options: ExportOptions): Promise<void> {
-  const { boards, orientation, filename, onProgress } = options;
+  const { boards, orientation, perPage, filename, onProgress } = options;
   if (boards.length === 0) throw new Error('Nothing to export');
 
   const page = pageGeometry(orientation);
@@ -88,7 +94,6 @@ export async function exportBoardsPdf(options: ExportOptions): Promise<void> {
     putOnlyUsedFonts: true,
   });
 
-  const perPage = LEVELS_PER_PAGE[orientation];
   const host = stagingHost();
 
   try {
@@ -99,7 +104,7 @@ export async function exportBoardsPdf(options: ExportOptions): Promise<void> {
       }
 
       // Re-fit per board: a batch can mix layouts with different aspects.
-      const spot = placementFor(orientation, boardAspect(board), i % perPage);
+      const spot = placementFor(orientation, boardAspect(board), i % perPage, perPage);
 
       const svg = svgFromMarkup(boardMarkup(board), 1000);
       host.appendChild(svg);

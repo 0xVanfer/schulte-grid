@@ -1,18 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { LevelBoard } from './core/types';
 import { generateBatch } from './core/generate';
+import { randomSeed } from './core/rng';
 import { getTier, gridKey } from './config/tiers';
-import { formatGrid } from './config/variants';
-import { applyTier, sanitizeSetup, setupGrid, type SetupState } from './state/setup';
+import { applyTier, sanitizeSetup, setupGrid, variantsForMode, type SetupState } from './state/setup';
 import { bestFor, clearResults, loadState, recordResult, saveState } from './state/storage';
 import type { ResultEntry } from './state/storage';
 import { SetupPanel } from './components/SetupPanel';
 import { ChallengeView, type ChallengeResult } from './components/ChallengeView';
 import { ResultCard, HistoryPanel } from './components/ResultCard';
 import { PrintPreview } from './components/PrintPreview';
+import { BoardList } from './components/BoardList';
 import { StaticBoard } from './components/StaticBoard';
 import { LocaleSwitcher } from './components/LocaleSwitcher';
-import { formatDuration, useT } from './i18n';
+import { useT } from './i18n';
 
 /**
  * Application shell.
@@ -43,6 +44,12 @@ export default function App() {
   const [restartNonce, setRestartNonce] = useState(0);
   /** Bumped by "Generate boards" to request a different random batch. */
   const [shuffleNonce, setShuffleNonce] = useState(0);
+  /**
+   * Seeds for boards the parent explicitly asked to replace. A board that was
+   * re-rolled gets its own random seed, so "another board" really is another
+   * board — even when the batch itself is pinned by a seed.
+   */
+  const [boardSeeds, setBoardSeeds] = useState<readonly (string | undefined)[]>([]);
 
   const hydrated = useRef(false);
 
@@ -58,40 +65,66 @@ export default function App() {
   }, [setup]);
 
   const tier = getTier(setup.tierId);
-  const grid = setupGrid(setup);
+  // Stable identity: callbacks that only need the dimensions should not be
+  // rebuilt on every keystroke in the seed field.
+  const grid = useMemo(
+    () => setupGrid(setup),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [setup.gridRows, setup.gridCols],
+  );
+
+  /**
+   * How many boards this configuration actually produces.
+   *
+   * Playing is one board at a time, so a screen-only setup is a single board;
+   * the count is a print-batch size and only exists when something is going
+   * to be printed.
+   */
+  const boardCount = setup.mode === 'screen' ? 1 : setup.count;
 
   /**
    * The batch is derived state, not something we keep around.
    *
    * It regenerates whenever anything that affects the output changes, so the
    * preview and the PDF can never describe a different batch from the one the
-   * current settings describe — otherwise a parent could set up "Expert,
-   * scattered shapes", forget to press Generate, and download the stale 5×5
-   * number batch that was on screen when they arrived.
+   * current settings describe — otherwise a parent could set up an expert
+   * honeycomb and download the stale 5×5 number batch that was on screen when
+   * they arrived.
    *
-   * `shuffleNonce` is what "Generate boards" bumps to ask for a different random
-   * batch. A seeded batch ignores it, which is exactly right: re-pressing
-   * Generate with a seed must reproduce the same boards.
+   * `shuffleNonce` is what "a different batch" bumps. A seeded batch ignores
+   * it, which is exactly right: re-asking with a seed must reproduce the same
+   * boards.
    */
+  /** The variants the current mode produces — a printed board is always forward. */
+  const variants = useMemo(() => variantsForMode(setup), [setup]);
+
   const boards: LevelBoard[] = useMemo(
     () =>
       generateBatch({
         tier,
         grid,
-        variants: setup.variants,
-        count: setup.count,
+        variants,
+        count: boardCount,
         baseSeed: setup.seed.trim() || undefined,
+        seeds: boardSeeds,
       }),
-    // `setup.variants` is a fresh object per edit, so identity is a valid signal.
+    // `variants` is a fresh object per edit, so identity is a valid signal.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [tier, grid.rows, grid.cols, setup.variants, setup.count, setup.seed, shuffleNonce],
+    [tier, grid.rows, grid.cols, variants, boardCount, setup.seed, shuffleNonce, boardSeeds],
   );
 
-  // A fresh batch invalidates any recorded completion.
+  /**
+   * A fresh configuration invalidates any recorded completion and starts again
+   * at the first board. Keyed on the configuration itself, not on the board
+   * array — otherwise re-rolling one board would throw the parent back to
+   * board one.
+   */
   useEffect(() => {
     setBoardIndex(0);
     setCompletion(null);
-  }, [boards]);
+    // A new configuration is a new batch, so the replaced boards go with it.
+    setBoardSeeds([]);
+  }, [tier.id, grid.rows, grid.cols, variants, boardCount, setup.seed]);
 
   const handleSetupChange = useCallback((next: SetupState) => {
     setSetup(next);
@@ -101,12 +134,45 @@ export default function App() {
     setSetup((prev) => applyTier(prev, tierId));
   }, []);
 
-  const handleGenerate = useCallback(() => {
+  /**
+   * A different random set of the same configuration.
+   *
+   * A seed pins the batch, so asking for another one has to drop it —
+   * otherwise the button would hand back the very boards the seed describes,
+   * which reads as a dead button. The emptied seed field says plainly that
+   * the batch is random now.
+   */
+  const handleShuffle = useCallback(() => {
     setShuffleNonce((n) => n + 1);
     setExportError(null);
     setRestartNonce((n) => n + 1);
-    if (setup.mode !== 'print') setScreen('play');
-  }, [setup.mode]);
+    setBoardSeeds([]);
+    setSetup((prev) => (prev.seed ? { ...prev, seed: '' } : prev));
+  }, []);
+
+  /**
+   * Replace one board with a freshly shuffled one and start it.
+   *
+   * This is what "another board" has to mean: a different layout, not the same
+   * board with the timer reset.
+   */
+  const handleNewBoard = useCallback((index: number) => {
+    setBoardSeeds((prev) => {
+      const next = [...prev];
+      next[index] = randomSeed();
+      return next;
+    });
+    setCompletion(null);
+    setRestartNonce((n) => n + 1);
+  }, []);
+
+  /** Start playing the boards that are already on screen. */
+  const handleStart = useCallback((index = 0) => {
+    setCompletion(null);
+    setBoardIndex(index);
+    setRestartNonce((n) => n + 1);
+    setScreen('play');
+  }, []);
 
   const currentBoard = boards[boardIndex] ?? null;
 
@@ -161,6 +227,7 @@ export default function App() {
       await exportBoardsPdf({
         boards,
         orientation: setup.orientation,
+        perPage: setup.boardsPerPage,
         filename: t('pdf.filename', {
           tier: tier.id,
           grid: gridKey(grid),
@@ -173,10 +240,10 @@ export default function App() {
     } finally {
       setExporting(false);
     }
-  }, [boards, grid, setup.orientation, t, tier.id]);
+  }, [boards, grid, setup.orientation, setup.boardsPerPage, t, tier.id]);
 
-  const canPlay = setup.mode !== 'print';
-  const canPrint = setup.mode !== 'screen';
+  const canPlay = setup.mode === 'screen';
+  const canPrint = setup.mode === 'print';
   const showPrint = canPrint && boards.length > 0;
 
   return (
@@ -197,20 +264,29 @@ export default function App() {
       </header>
 
       {screen === 'setup' ? (
-        <main className="layout">
+        <main className="layout layout--setup">
           <div className="layout__main">
             <SetupPanel
               setup={setup}
               onChange={handleSetupChange}
               onTierChange={handleTierChange}
-              onGenerate={handleGenerate}
-              canPlay={canPlay}
               canPrint={canPrint}
             />
+          </div>
 
-            {showPrint ? (
-              <section className="export">
-                <div className="export__bar">
+          <aside className="layout__side">
+            <section className="export">
+              <div className="export__bar">
+                {canPlay ? (
+                  <button
+                    type="button"
+                    className="btn btn--primary"
+                    onClick={() => handleStart(0)}
+                  >
+                    {t('setup.start')}
+                  </button>
+                ) : null}
+                {canPrint ? (
                   <button
                     type="button"
                     className="btn btn--primary"
@@ -219,17 +295,32 @@ export default function App() {
                   >
                     {exporting ? t('pdf.preparing') : t('pdf.download')}
                   </button>
-                  {exporting ? (
-                    <progress className="export__progress" max={1} value={exportProgress} />
-                  ) : null}
-                  {exportError ? <p className="export__error">{exportError}</p> : null}
-                </div>
-                <PrintPreview boards={boards} orientation={setup.orientation} />
-              </section>
-            ) : null}
-          </div>
+                ) : null}
+                {/* Printing replaces the whole batch (so the seed that pinned
+                    it goes); playing replaces the one board that is there. */}
+                <button
+                  type="button"
+                  className="btn btn--ghost"
+                  onClick={canPrint ? handleShuffle : () => handleNewBoard(0)}
+                >
+                  {canPrint ? t('setup.new_batch') : t('setup.new_board')}
+                </button>
+                {exporting ? (
+                  <progress className="export__progress" max={1} value={exportProgress} />
+                ) : null}
+                {exportError ? <p className="export__error">{exportError}</p> : null}
+              </div>
 
-          <aside className="layout__side">
+              {/* Each mode shows the thing it produces: the board you are
+                  about to play, or the pages you are about to print. */}
+              {showPrint ? (
+                <PrintPreview boards={boards} orientation={setup.orientation} perPage={setup.boardsPerPage} />
+              ) : (
+                <div className="board-preview">
+                  {boards[0] ? <StaticBoard board={boards[0]} /> : null}
+                </div>
+              )}
+            </section>
             <HistoryPanel
               results={results}
               onClear={() => {
@@ -251,7 +342,7 @@ export default function App() {
                   bestMs={bestMs}
                   isRecord={isRecord}
                   hasNext={boardIndex < boards.length - 1}
-                  onAgain={() => setRestartNonce((n) => n + 1)}
+                  onNewBoard={() => handleNewBoard(boardIndex)}
                   onNext={() => goToBoard(boardIndex + 1)}
                   onExit={() => setScreen('setup')}
                 />
@@ -259,8 +350,6 @@ export default function App() {
                 <ChallengeView
                   key={`${currentBoard.id}-${restartNonce}`}
                   board={currentBoard}
-                  hint={setup.hint}
-                  feedback={setup.feedback}
                   gridLabel={gridKey(currentBoard.grid)}
                   onComplete={handleComplete}
                   onRestart={() => setRestartNonce((n) => n + 1)}
@@ -273,32 +362,14 @@ export default function App() {
           </div>
 
           <aside className="layout__side">
-            <section className="board-list">
-              <h2 className="board-list__title">
-                {t('preview.heading')} · {t(`tier.${tier.id}`)} · {formatGrid(grid)}
-              </h2>
-              <div className="board-list__grid">
-                {boards.map((board, index) => (
-                  <button
-                    key={board.id}
-                    type="button"
-                    className={`board-thumb${index === boardIndex ? ' is-selected' : ''}`}
-                    onClick={() => goToBoard(index)}
-                    aria-current={index === boardIndex}
-                  >
-                    <StaticBoard board={board} />
-                    <span className="muted">
-                      {t('preview.board', { index: index + 1 })}
-                    </span>
-                  </button>
-                ))}
-              </div>
-              {bestMs !== null ? (
-                <p className="muted">
-                  {t('result.best')}: {formatDuration(bestMs)}
-                </p>
-              ) : null}
-            </section>
+            <BoardList
+              boards={boards}
+              tierLabel={t(`tier.${tier.id}`)}
+              grid={grid}
+              selectedIndex={boardIndex}
+              bestMs={bestMs}
+              onSelect={goToBoard}
+            />
           </aside>
         </main>
       )}

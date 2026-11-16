@@ -1,5 +1,4 @@
 import type { Cell, GridSpec, LayoutShape } from './types';
-import type { Rng } from './rng';
 
 /**
  * Board geometry.
@@ -10,7 +9,8 @@ import type { Rng } from './rng';
  * all three without re-tuning.
  *
  * Layouts return a `frame` shape so the same code can draw a square cell, a
- * round one, or a honeycomb cell.
+ * round one, or a honeycomb cell, and `layoutAspect` so the renderer scales
+ * each layout to its own proportions instead of stretching it.
  */
 
 export interface PlacedCell {
@@ -113,24 +113,52 @@ function circular(grid: GridSpec): PlacedCell[] {
 /* Hexagonal                                                           */
 /* ------------------------------------------------------------------ */
 
-/** Odd-r offset honeycomb: every other row is nudged half a cell sideways. */
+/**
+ * Pointy-top honeycomb.
+ *
+ * The hexagons are **regular** and **share their edges exactly** — there is no
+ * gap between neighbours, so a honeycomb board reads as one continuous sheet
+ * rather than a field of separate cells.
+ *
+ * Geometry (in hexagon half-widths):
+ *   - a regular pointy-top hexagon is 1 wide and 2/√3 tall (half-extents);
+ *   - neighbours in a row sit one full width apart;
+ *   - the next row is offset half a width and dropped by 3/4 of a height,
+ *     which is exactly where a regular hexagon's lower edge meets its
+ *     neighbour's upper edge.
+ */
+const HEX_HALF_W = 1;
+const HEX_HALF_H = 2 / Math.sqrt(3);
+
+/** Total width of a honeycomb board, in hexagon half-widths. */
+function hexWidth(grid: GridSpec): number {
+  return grid.cols * 2 * HEX_HALF_W + HEX_HALF_W;
+}
+
+/** Total height of a honeycomb board, in hexagon half-heights. */
+function hexHeight(grid: GridSpec): number {
+  const pitchY = 1.5 * HEX_HALF_H;
+  return pitchY * (grid.rows - 1) + 2 * HEX_HALF_H;
+}
+
 function hexagonal(grid: GridSpec): PlacedCell[] {
   const { rows, cols } = grid;
-  // Odd rows are shifted half a cell, so the board spans `cols + 0.5` cells
-  // horizontally — sizing by `cols` alone would push those cells off the edge.
-  const widthUnits = cols + 0.5;
-  const cw = 1 / widthUnits;
-  const ch = 1 / rows;
+  const pitchX = 2 * HEX_HALF_W;
+  const pitchY = 1.5 * HEX_HALF_H;
+  const width = hexWidth(grid);
+  const height = hexHeight(grid);
 
   const out: PlacedCell[] = [];
   for (let r = 0; r < rows; r++) {
-    const shift = r % 2 === 0 ? 0 : 0.5;
+    // Odd rows are shifted half a cell sideways, so the board spans half a cell
+    // more than `cols` — sizing by `cols` alone would push those cells off.
+    const shift = r % 2 === 0 ? 0 : HEX_HALF_W;
     for (let c = 0; c < cols; c++) {
       out.push({
-        cx: (c + 0.5 + shift) * cw,
-        cy: (r + 0.5) * ch,
-        rx: (cw * 0.94) / 2,
-        ry: (ch * 0.86) / 2,
+        cx: (c * pitchX + shift + HEX_HALF_W) / width,
+        cy: (r * pitchY + HEX_HALF_H) / height,
+        rx: HEX_HALF_W / width,
+        ry: HEX_HALF_H / height,
         frame: 'hexagon',
       });
     }
@@ -139,69 +167,10 @@ function hexagonal(grid: GridSpec): PlacedCell[] {
 }
 
 /* ------------------------------------------------------------------ */
-/* Scattered                                                           */
-/* ------------------------------------------------------------------ */
-
-/**
- * Jittered, non-overlapping positions. Rejection sampling with a relaxation pass
- * so a tight board still resolves instead of failing to place cells.
- */
-function scattered(grid: GridSpec, rng: Rng): PlacedCell[] {
-  const n = grid.rows * grid.cols;
-  const aspect = Math.max(grid.cols / grid.rows, 1 / (grid.cols / grid.rows), 1);
-  const d = Math.min(0.98 / Math.sqrt(n * aspect), 1 / Math.max(grid.rows, grid.cols) * 1.35);
-  const r = d / 2;
-
-  // Margin keeps cells off the very edge of the normalised box.
-  const lo = r + 0.015;
-  const hi = 1 - r - 0.015;
-  if (hi <= lo) {
-    // Degenerate for very large boards — fall back to a regular lattice.
-    return rectangular(grid).map((p) => ({ ...p, frame: 'circle' as const }));
-  }
-
-  // Minimum centre-to-centre distance, squared. Declared `let` because each
-  // relaxation pass loosens it slightly.
-  let spacingSq = d * 1.16 * d * 1.16;
-  const points: PlacedCell[] = [];
-
-  for (let relax = 0; relax < 5 && points.length < n; relax++) {
-    const attempts = relax === 0 ? n * 30 : n * 60;
-    for (let a = 0; a < attempts && points.length < n; a++) {
-      const cx = rng.range(lo, hi);
-      const cy = rng.range(lo, hi);
-      let ok = true;
-      for (const p of points) {
-        const dx = p.cx - cx;
-        const dy = p.cy - cy;
-        if (dx * dx + dy * dy < spacingSq) {
-          ok = false;
-          break;
-        }
-      }
-      if (ok) points.push({ cx, cy, rx: r, ry: r, frame: 'circle' });
-    }
-    // Relax the spacing a little each pass; a slightly tight board still works.
-    if (relax < 4) spacingSq *= 0.88;
-  }
-
-  // If relaxation still could not place everything, top up on a loose lattice so
-  // the board always has the full cell count.
-  if (points.length < n) {
-    const fallback = rectangular(grid);
-    for (const p of fallback) {
-      if (points.length >= n) break;
-      points.push({ ...p, frame: 'circle' });
-    }
-  }
-  return points;
-}
-
-/* ------------------------------------------------------------------ */
 /* Entry point                                                         */
 /* ------------------------------------------------------------------ */
 
-export function placeCells(shape: LayoutShape, grid: GridSpec, rng: Rng): PlacedCell[] {
+export function placeCells(shape: LayoutShape, grid: GridSpec): PlacedCell[] {
   switch (shape) {
     case 'rectangular':
       return rectangular(grid);
@@ -209,8 +178,24 @@ export function placeCells(shape: LayoutShape, grid: GridSpec, rng: Rng): Placed
       return circular(grid);
     case 'hexagonal':
       return hexagonal(grid);
-    case 'scattered':
-      return scattered(grid, rng);
+  }
+}
+
+/**
+ * Width / height of the board for a layout.
+ *
+ * The renderer scales the normalised 0..1 box to this aspect, so a layout that
+ * is not square has to declare it — otherwise the cells would be stretched.
+ * A honeycomb is wider than it is tall, because the rows overlap horizontally.
+ */
+export function layoutAspect(shape: LayoutShape, grid: GridSpec): number {
+  switch (shape) {
+    case 'rectangular':
+      return grid.cols / grid.rows;
+    case 'circular':
+      return 1;
+    case 'hexagonal':
+      return hexWidth(grid) / hexHeight(grid);
   }
 }
 

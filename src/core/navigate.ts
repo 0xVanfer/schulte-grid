@@ -4,7 +4,7 @@ import type { LevelBoard } from './types';
  * Keyboard navigation for the board.
  *
  * Arrow keys move between cells by geometry rather than by grid index, so the
- * same implementation works for a plain square grid, a honeycomb and a scattered
+ * same implementation works for a plain square grid, a honeycomb and a circular
  * layout alike (spec §7, accessibility).
  *
  * Scoring: among the cells in the requested half-plane, prefer the one that is
